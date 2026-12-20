@@ -4,16 +4,17 @@ date created: 2026-11-09T18:44
 date modified: 2026-11-10T11:09
 ---
 # Vault Tasks
-A small native macOS app that gathers every open task from your Obsidian vaults into one list. It's for people who keep tasks in Obsidian using the [Tasks plugin](https://github.com/obsidian-tasks-group/obsidian-tasks) format (`- [] Call Bob 📅 2026-11-15`). It reads and writes that same format, so your tasks stay in your notes and keep working in Obsidian.
 
-> **Two ways to install.** I don't have an Apple Developer account, so the app isn't signed. You can download the app and approve it once in System Settings, or build it from source on your own Mac, which takes a few minutes and skips the warning. Both are covered under [Install](#install).
+A native macOS task list for local Markdown files, and optional Obsidian vaults. Start with **On My Mac** and add other folders when you want them. No Vault Tasks account is needed.
+
+> **0.4.0 development preview.** See the [Mac preview guide](docs/mac-preview.md) for testing, storage, backups and Microsoft setup. Multi-device iCloud editing is experimental. Use disposable files until live sync and sign-in checks pass. The [product roadmap](docs/product-roadmap.md) describes the planned release.
 
 ![Vault Tasks](docs/screenshot.png)
 
 ## Features
 
 ### Your Tasks in One Place
-- Scans your obsidian vaults for tasks and brings them into the app. Refreshes are almost instant and update live as you write notes.
+- Scans your selected Markdown folders for tasks and brings them into the app. Refreshes are almost instant and update live as you write notes.
 - **All** groups open tasks by due date: Overdue, Today, Next 7 Days, Later and No Due Date.
 - **Starred** shows tasks you star. Starring sets the task's ⏳ scheduled date to today, so it also shows as scheduled in Obsidian.
 - **Completed** lists tasks done today, in the past 7 days or the past 30 days. Uncheck one to reopen it.
@@ -25,8 +26,8 @@ A small native macOS app that gathers every open task from your Obsidian vaults 
 ### Working with Tasks
 - Check a task off to mark it done in its note (`[x]` and `✅ date`)
 - Click a task's name to rename it. Updating it here will update it in the correct MD file. Dates, priority, tags stay on the line.
-- Click the grey text that shows the file under a task to open its note in Obsidian. With the free [Advanced URI](https://github.com/Vinzent03/obsidian-advanced-uri) plugin enabled, the note opens at the task's line.
-- Delete a task from this app to remove the line in obsidian.
+- Click the source name to reveal an ordinary note in Finder or open a vault note in Obsidian. With the free [Advanced URI](https://github.com/Vinzent03/obsidian-advanced-uri) plugin enabled, the note opens at the task's line.
+- Delete a task to remove its line in the source note.
 - Double-click a task's row (anywhere but its name) to add additional notes.
 - Quickly change due dates from this app, with changes updating in your notes immediately.
 - Edit multiple tasks at once. Cmd-click to add or remove a task from the selection, Shift-click to select a range, Cmd-A to select everything shown, Esc to clear.
@@ -44,25 +45,23 @@ A small native macOS app that gathers every open task from your Obsidian vaults 
 ### Notes and Lists
 - **Notes:** click the ≡ button on a task to add notes. Markdown works: bullets, checkboxes, **bold**, _italic_, `code`, headings and links.
 - **Lists:** make your own lists under Lists in the sidebar. Add tasks by dragging them onto a list, from a task's notes panel, by right-clicking a task, or with Move to list.
-- Notes and lists are saved in `.vault-tasks.json` at each vault's root, so they sync with your vault and don't clutter your notes. The first time a task gets notes, a list or a new position from dragging, the app adds an Obsidian block ID (`^vt-abc123`) to the end of its line so it can find the task again after edits.
+- Notes and list membership are saved in `.vault-tasks.json` at each folder’s root. Keep this hidden file alongside your Markdown. The first time a task gets notes, a list or a new position from dragging, the app adds an Obsidian block ID (`^vt-abc123`) to the end of its line so it can find the task again after edits.
 
 ## Requirements
 - A Mac running macOS 11 or later (Apple Silicon or Intel).
-- Obsidian, with tasks written in the Tasks plugin format. The Tasks plugin itself is recommended so recurring tasks work, but the app reads and writes the format without it.
-- To build from source only: the Rust toolchain, installed with rustup (steps below).
+- Obsidian is optional. For recurring tasks, use the Obsidian Tasks plugin to generate the next occurrence.
+- To build locally, install the Rust toolchain and Apple’s command line tools. The preview uses a local ad hoc signature.
 
 ## Install
-Pick one. Downloading is quicker. Building from source takes a few minutes, but macOS opens the app without any warning.
 
-### Option 1: Download the App
-1. Go to [Releases](https://github.com/thomaspeterson2/vault-tasks/releases/latest) and download **Vault-Tasks-*-macOS.zip**, then unzip it.
-2. Drag **Vault Tasks.app** into your Applications folder.
-3. Open it. Because I don't have an Apple Developer account, the app isn't signed, so macOS says it can't verify the developer.
-4. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Vault Tasks. You only need to do this once.
+For the isolated preview, build locally using the commands below. It has separate settings and can coexist with your regular app.
 
-To update, download the newest release and replace the app in Applications.
+```sh
+./bundle.sh --preview --zip
+open "target/bundle.noindex/Vault Tasks Preview.app"
+```
 
-### Option 2: Build from Source
+### Build from source
 These steps assume you haven't used Rust before. Run each command in the Terminal app.
 1. Install the Xcode command line tools, which Rust needs to build Mac apps. Skip this if you already have them.
 ```bash
@@ -72,7 +71,7 @@ xcode-select --install
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
-1. Download the source code. Replace the address with this repository's URL.
+1. Download the source code. Use a checkout containing the preview changes.
 ```bash
 git clone https://github.com/thomaspeterson2/vault-tasks.git
 ```
@@ -95,19 +94,18 @@ To get a proper app with an icon that you can open from Launchpad or Spotlight, 
 ```
 Run the same command again after pulling new changes to update it. Other options: `--universal` builds one app for both Apple Silicon and Intel, and `--zip` also writes a zip of the app to `target/`.
 
-Because you built the app on your own Mac, macOS opens it without the "unidentified developer" warning.
-
 ## First-Time Setup
-1. Open the app. It looks for vaults in Obsidian's iCloud folder (`~/Library/Mobile Documents/iCloud~md~obsidian/Documents`).
-2. If your vaults are somewhere else, or none were found, open **Settings** (⌘,) and click **Add vault folder…** for each vault.
+
+1. Choose **On My Mac** or **Add a folder**. A folder can be your Obsidian vault, an iCloud Drive folder or any folder on your Mac. Existing configurations keep their selected folders.
+2. In **Settings** (⌘,), you can add a folder, back up, restore or export.
 3. Optional: under **Excluded folders**, add folders to skip, such as templates or recipes.
 4. Under **Quick capture**, pick the vault and note that captured tasks go to. The default is `Vault Tasks.md` in your first vault, the same note tasks added in the app go to. It's created the first time you add a task. You can also change the shortcut there, written like `ctrl+option+space` or `cmd+shift+k`. macOS doesn't need any extra permission for it. If another app already uses the shortcut, the Settings page will let you know.
 5. Optional: Settings shows whether the Tasks and Advanced URI plugins are installed in each vault.
 
-Settings are saved to `~/Library/Application Support/vault-tasks/config.json`.
+Regular settings use `~/Library/Application Support/vault-tasks/config.json`. The isolated preview uses `vault-tasks-preview` instead.
 
 ## Task Format
-Tasks are Markdown checkboxes anywhere in a vault's `.md` files:
+Tasks are Markdown checkboxes in `.md` files.
 ```markdown
 - [ ] Renew passport #personal 📅 2026-11-15 ⏫
 ```
@@ -121,7 +119,7 @@ These Tasks plugin markers are understood:
 - `🔁 every week` recurrence
 - `^block-id` an Obsidian block ID, which the app uses to attach notes and lists
 
-`[]` is open, `[/]` is in progress and `[x]` is done. Other statuses, tasks in code blocks and hidden folders such as `.obsidian` are skipped.
+`[ ]` is open, `[/]` is in progress and `[x]` is done. Other statuses, tasks in code blocks and hidden folders such as `.obsidian` are skipped.
 
 When the app changes a task it only edits that task's line and keeps everything else on it. It re-reads the note right before writing, and if the line changed since the last scan it stops and asks you to refresh, so it won't overwrite an edit you made in Obsidian.
 
@@ -149,6 +147,12 @@ cargo test
 cargo clippy
 ```
 - `src/main.rs` the app window, views, selection and settings
+- `src/folders.rs` setup, folder selection and settings recovery
+- `src/backup.rs` snapshots, export and restore
+- `src/storage.rs` file checks, locking and guarded writes
+- `src/apple.m` Apple file coordination, bookmarks, Keychain and HTTPS
+- `src/outlook.rs` and `src/outlook/` read-only flagged messages, hidden unless built with `--features outlook`
+- `src/scanner.rs` independent background scans
 - `src/tasks.rs` scans vaults, parses tasks and edits task lines
 - `src/natural_date.rs` turns phrases like "next friday" into dates
 - `src/meta.rs` notes and lists stored in `.vault-tasks.json`

@@ -64,7 +64,7 @@ impl MenuBar {
                     Some(AboutMetadata {
                         name: Some("Vault Tasks".into()),
                         version: Some(env!("CARGO_PKG_VERSION").into()),
-                        comments: Some("Open tasks from your Obsidian vaults.".into()),
+                        comments: Some(if crate::outlook::ENABLED { "Local Markdown tasks with optional iCloud Drive and Outlook flags." } else { "Local Markdown tasks with optional iCloud Drive." }.into()),
                         ..Default::default()
                     }),
                 ),

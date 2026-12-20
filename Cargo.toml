@@ -1,11 +1,18 @@
 [package]
 name = "vault-tasks"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
-description = "A native macOS task list for Obsidian vaults that use the Tasks plugin format"
+description = "A local-first Markdown task manager for macOS"
 license = "MIT"
 
+[features]
+preview = []
+# Outlook flags are hidden until Microsoft sign-in can be tested live.
+outlook = []
+
 [dependencies]
+url = "2.5.8"
+base64 = "0.23.1"
 chrono = "0.4.45"
 dirs = "7.0.0"
 eframe = "0.37.0"

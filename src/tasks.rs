@@ -1,3 +1,4 @@
+use crate::storage;
 use chrono::{Local, NaiveDate};
 use regex::Regex;
 use std::fs;
@@ -160,30 +161,79 @@ fn build_task(vault: &str, root: &Path, file: &Path, line_no: usize, line: &str)
     })
 }
 
+#[cfg(test)]
 pub fn scan_vault(root: &Path, excluded: &[String]) -> Vec<Task> {
+    scan(root, excluded, |_| {}, &mut Vec::new(), &mut FileCache::default()).unwrap()
+}
+
+// Keep parsed lines in memory only. File replacement and sync tools can preserve mtime.
+#[derive(PartialEq)]
+struct Stamp(u64, u64, i64, i64, std::time::SystemTime);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(path).ok()?;
+    Some(Stamp(m.ino(), m.len(), m.ctime(), m.ctime_nsec(), m.modified().ok()?))
+}
+
+#[derive(Default)]
+pub struct FileCache(std::collections::HashMap<PathBuf, (Stamp, Vec<Task>)>);
+
+pub fn scan(root: &Path, excluded: &[String], mut progress: impl FnMut(&Path),
+            errors: &mut Vec<(PathBuf, String)>, cache: &mut FileCache) -> Result<Vec<Task>, String> {
+    if storage::trashed(root) {
+        return Err("This folder is in the Trash. Put it back, then reopen Vault Tasks.".into());
+    }
+    if fs::symlink_metadata(root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Err("Folder not found. It may have been moved or put in the Trash.".into());
+    }
+    if root.is_symlink() || !fs::metadata(root).map_err(|e| e.to_string())?.is_dir() {
+        return Err("Vault path is not a folder".into());
+    }
     let excluded: Vec<String> = excluded.iter().map(|e| e.to_lowercase()).collect();
     let vault = root
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
     let mut out = Vec::new();
+    let is_cloud = storage::cloud(root);
+    let mut pending_download = false;
     let walker = WalkDir::new(root).into_iter().filter_entry(|e| {
         // Skip hidden folders like .obsidian and .trash
         if e.depth() == 0 {
             return true;
         }
+        if e.file_name().to_string_lossy().ends_with(".md.icloud") { pending_download = true; }
         if e.file_name().to_string_lossy().starts_with('.') {
             return false;
         }
         let rel = e.path().strip_prefix(root).unwrap_or(e.path()).to_string_lossy().to_lowercase();
         !excluded.iter().any(|x| rel.contains(x.as_str()))
     });
-    for entry in walker.flatten() {
+    let mut previous = std::mem::take(&mut cache.0);
+    for entry in walker {
+        let entry = entry.map_err(|e| e.to_string())?;
         let p = entry.path();
         if !entry.file_type().is_file() || p.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
         }
-        let Ok(text) = fs::read_to_string(p) else { continue };
+        progress(p);
+        if is_cloud { storage::available(p)?; }
+        let current = stamp(p);
+        if let Some((old, parsed)) = previous.remove(p)
+            && current.as_ref() == Some(&old) {
+            out.extend_from_slice(&parsed);
+            cache.0.insert(p.to_owned(), (old, parsed));
+            continue;
+        }
+        let start = out.len();
+        let text = match if is_cloud {storage::read_text(p)}else{fs::read_to_string(p).map_err(|e|e.to_string())} {
+            Ok(text) => text,
+            Err(e) => {
+                errors.push((p.to_owned(), e.to_string()));
+                continue;
+            }
+        };
         let mut in_code = false;
         for (i, line) in text.lines().enumerate() {
             let t = line.trim_start();
@@ -198,8 +248,12 @@ pub fn scan_vault(root: &Path, excluded: &[String]) -> Vec<Task> {
                 out.push(task);
             }
         }
+        if let Some(current) = current {
+            cache.0.insert(p.to_owned(), (current, out[start..].to_vec()));
+        }
     }
-    out
+    if pending_download { return Err("Waiting for download. Make the folder available in Finder and refresh.".into()); }
+    Ok(out)
 }
 
 /// Marks a task done in its source file, using the Tasks plugin format (`[x]` + `✅ YYYY-MM-DD`).
@@ -215,7 +269,9 @@ fn rewrite_line(task: &Task, edit: impl FnOnce(&str) -> Result<String, String>) 
 /// (checking it's unchanged since the scan), then replaces it with what `edit`
 /// returns, or removes it if `edit` returns None. Every other line is kept as is.
 fn edit_line(task: &Task, edit: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<(), String> {
-    let text = fs::read_to_string(&task.file).map_err(|e| e.to_string())?;
+    let _lock = storage::lock(&task.vault_root)?;
+    storage::check(&task.vault_root, &task.file)?;
+    let text = storage::read_text(&task.file)?;
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let trailing = text.ends_with('\n');
     let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
@@ -223,10 +279,10 @@ fn edit_line(task: &Task, edit: impl FnOnce(&str) -> Result<Option<String>, Stri
         task.line
     } else {
         // File shifted; fall back to finding the exact line.
-        lines
-            .iter()
-            .position(|l| l == &task.raw_line)
-            .ok_or("Task changed since last scan. Refresh and try again.")?
+        let mut matches = lines.iter().enumerate().filter(|(_,l)| *l == &task.raw_line);
+        let (i, _) = matches.next().ok_or("Task changed since last scan. Refresh and try again.")?;
+        if matches.next().is_some() { return Err("Several tasks match. Refresh and try again.".into()) }
+        i
     };
     match edit(&lines[idx])? {
         Some(new) => lines[idx] = new,
@@ -238,7 +294,7 @@ fn edit_line(task: &Task, edit: impl FnOnce(&str) -> Result<Option<String>, Stri
     if trailing && !lines.is_empty() {
         out.push_str(newline);
     }
-    fs::write(&task.file, out).map_err(|e| e.to_string())
+    storage::commit(&task.vault_root, &task.file, Some(text.as_bytes()), Some(out.as_bytes()))
 }
 
 /// Deletes the task's line from its note. Nothing else in the file changes.
@@ -399,13 +455,13 @@ pub fn add_task_in(
     if let Some(id) = block_id {
         line.push_str(&format!(" ^{id}"));
     }
-    append_line(vault_root, note, &line)
+    append_line(vault_root, note, &line).map(|_| ())
 }
 
 /// The Markdown file for `note` inside the vault, refusing paths that leave it.
 fn note_path(vault_root: &Path, note: &str) -> Result<PathBuf, String> {
-    let note = note.trim().trim_start_matches('/');
-    if note.is_empty() || note.split('/').any(|p| p == "..") {
+    let note = note.trim();
+    if note.is_empty() || note.split('/').any(|p| p.is_empty() || p.starts_with('.')) {
         return Err("Pick a note name inside the vault".into());
     }
     let mut path = vault_root.join(note);
@@ -416,43 +472,50 @@ fn note_path(vault_root: &Path, note: &str) -> Result<PathBuf, String> {
 }
 
 /// Adds one line at the end of a note, creating the note (with a heading) if needed.
-fn append_line(vault_root: &Path, note: &str, line: &str) -> Result<(), String> {
+fn append_line(vault_root: &Path, note: &str, line: &str) -> Result<(Option<Vec<u8>>,String), String> {
+    if line.contains(['\r','\n']) {return Err("Use a single line for a task.".into())}
+    let _lock = storage::lock(vault_root)?;
     let path = note_path(vault_root, note)?;
+    storage::check(vault_root,&path)?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let mut content = fs::read_to_string(&path).unwrap_or_else(|_| {
-        if path == vault_root.join(INBOX_FILE) {
-            "# Vault Tasks\n\nTasks created in the Vault Tasks app.\n\n".to_string()
-        } else {
-            let title = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            format!("# {title}\n\n")
+    let old=storage::read(&path)?;
+    let mut content = match old.as_deref() {
+        Some(text) => std::str::from_utf8(text).map_err(|e|e.to_string())?.to_string(),
+        None => {
+            if path == vault_root.join(INBOX_FILE) {
+                "# Vault Tasks\n\nTasks created in the Vault Tasks app.\n\n".to_string()
+            } else {
+                let title = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                format!("# {title}\n\n")
+            }
         }
-    });
+    };
     if !content.is_empty() && !content.ends_with('\n') {
         content.push('\n');
     }
     content.push_str(line);
     content.push('\n');
-    fs::write(&path, content).map_err(|e| e.to_string())
+    storage::commit(vault_root,&path,old.as_deref(),Some(content.as_bytes()))?;
+    Ok((old,content))
 }
 
 /// Moves a task to another vault: adds the same line (checkbox, text, dates, priority,
 /// recurrence and block ID) to `note` in `dest_root`, then deletes it from its old note.
 /// If the delete fails, the new note is put back as it was, so the task never ends up
-/// in both vaults.
+/// in both vaults unless another writer changed the destination during the move.
 pub fn move_task(task: &Task, dest_root: &Path, note: &str) -> Result<(), String> {
     let caps = TASK_RE.captures(&task.raw_line).ok_or("Line is no longer a task")?;
     // Written at the top level of the note, without the old indentation or list number.
     let line = format!("- [{}] {}", &caps[2], caps[4].trim());
     let path = note_path(dest_root, note)?;
-    let before = fs::read(&path).ok();
-    append_line(dest_root, note, &line)?;
+    if path == task.file {return Err("The task is already here.".into());}
+    let (before,appended) = append_line(dest_root, note, &line)?;
     if let Err(e) = delete_task(task) {
-        let _ = match before {
-            Some(b) => fs::write(&path, b),
-            None => fs::remove_file(&path),
-        };
+        let _lock=storage::lock(dest_root)?;
+        storage::commit(dest_root,&path,Some(appended.as_bytes()),before.as_deref())
+            .map_err(|_| format!("{e} Check both folders for a copy of this task."))?;
         return Err(e);
     }
     Ok(())

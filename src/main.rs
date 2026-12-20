@@ -1,9 +1,14 @@
+mod outlook;
+mod folders;
+mod backup;
+mod storage;
 mod capture;
 mod fonts;
 mod menu;
 mod meta;
 mod native;
 mod natural_date;
+mod scanner;
 mod tasks;
 mod theme;
 
@@ -89,9 +94,12 @@ fn play(sound: Sound) {
     });
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 struct Config {
+    folders: std::collections::BTreeMap<PathBuf, folders::Folder>,
+    #[serde(skip)]
+    original: Option<Vec<u8>>,
     vaults: Vec<PathBuf>,
     #[serde(default)]
     group_by_file: bool,
@@ -125,6 +133,8 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             vaults: Vec::new(),
+            original: None,
+            folders: Default::default(),
             group_by_file: false,
             hide_future_start: false,
             excluded: Vec::new(),
@@ -154,53 +164,13 @@ impl Config {
     }
 }
 
-impl Config {
-    fn path() -> PathBuf {
-        dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("vault-tasks")
-            .join("config.json")
-    }
-
-    fn load() -> Self {
-        if let Ok(s) = std::fs::read_to_string(Self::path())
-            && let Ok(c) = serde_json::from_str(&s) {
-                return c;
-            }
-        // First run: look for Obsidian vaults in iCloud.
-        let mut c = Config::default();
-        if let Some(home) = dirs::home_dir() {
-            let icloud = home.join("Library/Mobile Documents/iCloud~md~obsidian/Documents");
-            if let Ok(rd) = std::fs::read_dir(icloud) {
-                let mut found: Vec<PathBuf> = rd
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.join(".obsidian").is_dir())
-                    .collect();
-                found.sort();
-                c.vaults = found;
-            }
-        }
-        c
-    }
-
-    fn save(&self) {
-        let p = Self::path();
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(s) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(p, s);
-        }
-    }
-}
-
 #[derive(Clone, PartialEq)]
 enum View {
+    Outlook,
     All,
     Today,
     Completed,
-    Vault(String),
+    Vault(PathBuf),
     List(String),
     Settings,
 }
@@ -241,7 +211,7 @@ enum Action {
     SetDue(Task, Option<NaiveDate>),
     Open(Task),
     Rename(Task, String),
-    SaveNotes(Task, String),
+    SaveNotes(Task, String, String),
     ToggleList(Task, String, bool),
     /// The same change applied to several tasks (or one, from the keyboard).
     Bulk(BulkOp, Vec<Task>),
@@ -293,8 +263,18 @@ struct TitleEdit {
 /// Notes being edited for the expanded task.
 struct NotesEdit {
     key: TaskKey,
+    /// The task, so the edit can be saved when the panel closes without drawing it.
+    task: Task,
+    /// The notes when editing started, to tell whether anything changed.
+    orig: String,
     buf: String,
     focus: bool,
+}
+
+/// Ends any notes edit, returning a save when the text changed.
+fn finish_notes_edit(edit: &mut Option<NotesEdit>) -> Option<Action> {
+    let e = edit.take()?;
+    (e.buf.trim_end() != e.orig.trim_end()).then_some(Action::SaveNotes(e.task, e.buf, e.orig))
 }
 
 /// A list name being typed in the sidebar: a new list (`from` = None) or a rename.
@@ -338,8 +318,11 @@ impl NewTask {
 const DATE_FLASH: f32 = 0.9;
 
 struct App {
+    outlook: outlook::Outlook,
     cfg: Config,
     tasks: Vec<Task>,
+    scanner: scanner::Scanner,
+    folders: folders::State,
     last_scan: Instant,
     scan_ms: u128,
     search: String,
@@ -348,7 +331,7 @@ struct App {
     new_exclude: String,
     draft: NewTask,
     focus_new: bool,
-    menu: menu::MenuBar,
+    menu: Option<menu::MenuBar>,
     range: Range,
     last_completed: Option<LastCompleted>,
     _logos: [egui::TextureHandle; 2],
@@ -376,7 +359,7 @@ struct App {
     row_rects: HashMap<TaskKey, egui::Rect>,
     /// Scroll the cursor row into view on the next frame (after an arrow key).
     scroll_to_cursor: bool,
-    hotkey: capture::Hotkey,
+    hotkey: Option<capture::Hotkey>,
     /// The quick-capture window, while it's open.
     capture: Option<CaptureWindow>,
     /// Shortcut being typed in Settings.
@@ -398,6 +381,7 @@ enum CaptureOutcome {
     Typing,
     Cancel,
     Save,
+    SaveHere,
 }
 
 /// Which views remember the vault for new tasks: All, Starred and each list.
@@ -415,17 +399,24 @@ fn vault_name(p: &std::path::Path) -> String {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext) -> Self {
-        setup_style(&cc.egui_ctx);
-        let mut cfg = Config::load();
+    fn new(ctx: &egui::Context) -> Self {
+        setup_style(ctx);
+        let mut folders = folders::State::default();
+        let mut cfg = Config::load().unwrap_or_else(|e| {
+            folders.startup_error = Some(e);
+            Config::default()
+        });
         cfg.text_size = cfg.text_size.min(fonts::SIZES.len() - 1);
-        fonts::apply(&cc.egui_ctx, cfg.font);
-        cc.egui_ctx.set_zoom_factor(fonts::SIZES[cfg.text_size].1);
+        fonts::apply(ctx, cfg.font);
+        ctx.set_zoom_factor(fonts::SIZES[cfg.text_size].1);
         let cfg_shortcut = cfg.capture_shortcut.clone();
         let mut app = App {
+            outlook: outlook::Outlook::load(),
             view: if cfg.vaults.is_empty() { View::Settings } else { View::All },
             cfg,
             tasks: Vec::new(),
+            scanner: scanner::Scanner::default(),
+            folders,
             last_scan: Instant::now(),
             scan_ms: 0,
             search: String::new(),
@@ -433,10 +424,10 @@ impl App {
             new_exclude: String::new(),
             draft: NewTask { text: String::new(), due: None, vault: 0, due_manual: false, parsed: None, flash_at: None },
             focus_new: false,
-            menu: menu::MenuBar::install(&cc.egui_ctx),
+            menu: (!cfg!(test)).then(||menu::MenuBar::install(ctx)),
             range: Range::Week,
             last_completed: None,
-            _logos: load_logos(&cc.egui_ctx),
+            _logos: load_logos(ctx),
             applied_dark: None,
             refreshed_at: None,
             meta: MetaStore::default(),
@@ -451,7 +442,7 @@ impl App {
             order: Vec::new(),
             row_rects: HashMap::new(),
             scroll_to_cursor: false,
-            hotkey: capture::Hotkey::new(&cc.egui_ctx, &cfg_shortcut),
+            hotkey: None,
             capture: None,
             shortcut_buf: cfg_shortcut.clone(),
             confirm_delete: None,
@@ -465,17 +456,18 @@ impl App {
     fn set_text_size(&mut self, ctx: &egui::Context, size: usize) {
         self.cfg.text_size = size.min(fonts::SIZES.len() - 1);
         ctx.set_zoom_factor(fonts::SIZES[self.cfg.text_size].1);
-        self.cfg.save();
+        self.persist();
     }
 
     fn handle_menu(&mut self, ctx: &egui::Context) {
-        for cmd in self.menu.poll() {
+        let Some(menu) = &self.menu else {return};
+        for cmd in menu.poll() {
             // Draw the result right away (menu clicks can arrive while the window is idle).
             ctx.request_repaint();
             match cmd {
                 Cmd::Settings => self.view = View::Settings,
                 Cmd::NewTask => {
-                    if self.view == View::Settings {
+                    if matches!(self.view,View::Settings|View::Outlook) {
                         self.view = View::All;
                     }
                     self.focus_new = true;
@@ -486,28 +478,21 @@ impl App {
                 Cmd::ShowCompleted => self.view = View::Completed,
                 Cmd::GroupByFile => {
                     self.cfg.group_by_file = !self.cfg.group_by_file;
-                    self.cfg.save();
+                    self.persist();
                 }
                 Cmd::Bigger => self.set_text_size(ctx, self.cfg.text_size + 1),
                 Cmd::Smaller => self.set_text_size(ctx, self.cfg.text_size.saturating_sub(1)),
                 Cmd::ActualSize => self.set_text_size(ctx, fonts::DEFAULT_SIZE),
             }
         }
-        self.menu.sync(self.cfg.group_by_file);
+        if let Some(menu)=&self.menu { menu.sync(self.cfg.group_by_file); }
     }
 
-    fn rescan(&mut self) {
-        let start = Instant::now();
-        let mut all = Vec::new();
-        for v in &self.cfg.vaults {
-            all.extend(tasks::scan_vault(v, &self.cfg.excluded));
-        }
-        all.sort_by(|a, b| {
+    fn finish_scan(&mut self) {
+        self.tasks.sort_by(|a, b| {
             (a.due.is_none(), a.due, a.priority, &a.file, a.line)
                 .cmp(&(b.due.is_none(), b.due, b.priority, &b.file, b.line))
         });
-        self.tasks = all;
-        self.meta = MetaStore::load(&self.cfg.vaults);
         // Lists used on another Mac (synced through the vault) show up here too.
         let mut added = false;
         for name in self.meta.list_names() {
@@ -517,16 +502,8 @@ impl App {
             }
         }
         if added {
-            self.cfg.save();
+            self.persist();
         }
-        self.last_scan = Instant::now();
-        self.scan_ms = start.elapsed().as_millis();
-    }
-
-    /// Rescan because the user asked to, and show feedback on the refresh button.
-    fn manual_refresh(&mut self) {
-        self.rescan();
-        self.refreshed_at = Some(Instant::now());
     }
 
     fn base_filter(&self, t: &Task, today: NaiveDate) -> bool {
@@ -550,7 +527,8 @@ impl App {
             .filter(|t| match view {
                 View::All | View::Settings | View::Completed => true,
                 View::Today => t.starred(today),
-                View::Vault(v) => &t.vault == v,
+                View::Vault(v) => &t.vault_root == v,
+                View::Outlook => false,
                 View::List(l) => self.meta.in_list(t, l),
             })
             .collect()
@@ -620,12 +598,14 @@ impl App {
             Action::Reopen(t) => tasks::uncomplete_task(t),
             Action::Star(t, on) => tasks::set_scheduled(t, on.then_some(today)),
             Action::SetDue(t, d) => tasks::set_due(t, *d),
-            Action::Open(t) => {
-                open_in_obsidian(t);
-                Ok(())
-            }
+            Action::Open(t) => open_source(t),
             Action::Rename(t, text) => tasks::rename_task(t, text),
-            Action::SaveNotes(t, notes) => {
+            Action::SaveNotes(t, notes, orig) => {
+                if self.meta.get(t).map_or("",|m|m.notes.trim_end()) != orig.trim_end() {
+                    self.folders.draft=Some(notes.clone());
+                    self.error=Some("The original note changed during editing.".into());
+                    return;
+                }
                 if notes.trim().is_empty() && self.meta.get(t).is_none() {
                     Ok(())
                 } else {
@@ -651,7 +631,13 @@ impl App {
                     self.rescan();
                 }
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                if let Action::SaveNotes(_, value, _) | Action::Rename(_, value) = action {
+                    self.folders.draft = Some(value);
+                }
+                self.error = Some(e);
+                self.rescan();
+            }
         }
     }
 
@@ -672,6 +658,11 @@ impl App {
     /// Applies one change to each task. A task that fails doesn't stop the others;
     /// the ones that failed are listed in the error message afterwards.
     fn run_bulk(&mut self, op: BulkOp, items: &[Task]) {
+        if let BulkOp::MoveToVault(dest) = &op
+            && !self.scanner.ready(dest) {
+            self.error = Some("Wait for the destination vault to load before moving tasks.".into());
+            return;
+        }
         let mut failed: Vec<String> = Vec::new();
         let mut completed = Vec::new();
         let mut items: Vec<&Task> = items.iter().collect();
@@ -685,29 +676,22 @@ impl App {
                 BulkOp::Due(d) => tasks::set_due(t, *d),
                 // Same as checking one off: recurring tasks open in Obsidian so the
                 // Tasks plugin can create the next occurrence.
-                BulkOp::Complete if t.recurrence.is_some() => {
-                    open_in_obsidian(t);
-                    Ok(())
-                }
+                BulkOp::Complete if t.recurrence.is_some() => open_source(t),
                 BulkOp::Complete => {
                     tasks::complete_task(t).map(|()| completed.push((t.file.clone(), t.line, t.description.clone())))
                 }
-                BulkOp::Delete => tasks::delete_task(t).and_then(|()| match &t.block_id {
+                BulkOp::Delete => self.meta.check_current(t).and_then(|()| tasks::delete_task(t)).and_then(|()| match &t.block_id {
                     // Also drop the task's notes and lists, which nothing points to any more.
                     Some(id) => self.meta.update(&t.vault_root, id, |m| *m = TaskMeta::default()),
                     None => Ok(()),
                 }),
                 BulkOp::MoveToVault(dest) if *dest == t.vault_root => Ok(()),
                 BulkOp::MoveToVault(dest) => {
-                    // Notes, lists and position travel with the task to the other vault's data file.
-                    let meta = self.meta.get(t).cloned();
-                    tasks::move_task(t, dest, tasks::INBOX_FILE).and_then(|()| match (&t.block_id, meta) {
-                        (Some(id), Some(m)) => {
-                            self.meta.update(dest, id, |d| *d = m)?;
-                            self.meta.update(&t.vault_root, id, |d| *d = TaskMeta::default())
-                        }
-                        _ => Ok(()),
-                    })
+                    if t.block_id.is_some() && self.tasks.iter().any(|other| &other.vault_root==dest && other.block_id==t.block_id) {
+                        Err("Another task in the destination already uses this ID.".into())
+                    } else {
+                        self.meta.move_to(t,dest)
+                    }
                 }
                 BulkOp::MoveToList { to, from } => self.edit_lists(t, |lists| {
                     if let Some(from) = from {
@@ -777,7 +761,7 @@ impl App {
     fn list_keys(&mut self, ctx: &egui::Context, today: NaiveDate) -> Option<Action> {
         if ctx.egui_wants_keyboard_input()
             || self.confirm_delete.is_some()
-            || matches!(self.view, View::Settings | View::Completed)
+            || matches!(self.view, View::Settings | View::Completed | View::Outlook)
         {
             return None;
         }
@@ -946,9 +930,9 @@ impl App {
                             }
                         });
                         if self.cfg.vaults.len() > 1 {
-                            ui.menu_button("Move to vault", |ui| {
+                            ui.menu_button("Move to folder", |ui| {
                                 for v in &self.cfg.vaults {
-                                    if ui.button(vault_name(v)).clicked() {
+                                    if ui.button(self.cfg.label(v)).clicked() {
                                         op = Some(BulkOp::MoveToVault(v.clone()));
                                     }
                                 }
@@ -975,16 +959,15 @@ impl App {
 
     /// The vault quick-capture adds to: the one chosen in Settings, else the first vault.
     fn capture_root(&self) -> Option<PathBuf> {
-        self.cfg
-            .capture_vault
-            .clone()
-            .filter(|v| self.cfg.vaults.contains(v))
-            .or_else(|| self.cfg.vaults.first().cloned())
+        match &self.cfg.capture_vault {
+            Some(path) => self.cfg.vaults.contains(path).then(|| path.clone()),
+            None => self.cfg.vaults.first().cloned(),
+        }
     }
 
     /// Draws the floating quick-capture window (a second native window) while it's open.
     fn capture_window(&mut self, ctx: &egui::Context) {
-        if self.hotkey.pressed() {
+        if self.hotkey.as_ref().is_some_and(|hotkey|hotkey.pressed()) && self.capture.is_none() {
             self.capture = Some(CaptureWindow { text: String::new(), first_frame: true, error: None });
         }
         if self.capture.is_none() {
@@ -994,12 +977,13 @@ impl App {
         // Read what's needed from `self` first: once `cap` borrows `self.capture` mutably
         // below, the rest of `self` can't be borrowed until the closure is done with it.
         let default_due = self.cfg.default_due_date(today);
-        let target = self.capture_root().map(|v| format!("{} / {}", vault_name(&v), self.cfg.capture_note.trim()));
+        let target = self.capture_root().map(|v| format!("{} / {}", self.cfg.label(&v), self.cfg.capture_note.trim()));
+        let offer_local = self.capture_root().as_deref()!=Some(Config::local().as_path());
         let Some(cap) = &mut self.capture else { return };
         let id = egui::ViewportId::from_hash_of("quick_capture");
         let builder = egui::ViewportBuilder::default()
             .with_title("Quick Capture")
-            .with_inner_size([560.0, 96.0])
+            .with_inner_size([560.0, if cap.error.is_some(){160.0}else{96.0}])
             .with_resizable(false)
             .with_always_on_top()
             .with_active(true);
@@ -1039,8 +1023,11 @@ impl App {
                     let hint = match (&cap.error, &target) {
                         (Some(e), _) => RichText::new(format!("⚠ {e}")).color(red()),
                         (None, Some(t)) => RichText::new(format!("Enter adds to {t}  ·  Esc cancels")).color(subtle()),
-                        (None, None) => RichText::new("Add a vault in Settings first.").color(red()),
+                        (None, None) => RichText::new("Choose a capture folder in Settings.").color(red()),
                     };
+                    if offer_local && cap.error.is_some() && ui.button("Save this task on My Mac instead").clicked(){
+                        outcome=CaptureOutcome::SaveHere;
+                    }
                     ui.label(hint.size(12.0));
                     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         outcome = CaptureOutcome::Cancel;
@@ -1059,10 +1046,12 @@ impl App {
                 self.capture = None;
                 native::restore_after_capture();
             }
-            CaptureOutcome::Save => {
+            CaptureOutcome::Save | CaptureOutcome::SaveHere => {
                 let text = self.capture.as_ref().map(|c| c.text.clone()).unwrap_or_default();
                 let parsed = natural_date::parse(&text, today);
-                let result = match self.capture_root() {
+                let result = if matches!(outcome,CaptureOutcome::SaveHere){
+                    self.save_local(&parsed.title,parsed.due.or(default_due))
+                }else{match self.capture_root() {
                     Some(root) => tasks::add_task_in(
                         &root,
                         &self.cfg.capture_note,
@@ -1071,8 +1060,8 @@ impl App {
                         None,
                         None,
                     ),
-                    None => Err("Add a vault folder in Settings first.".into()),
-                };
+                    None => Err("Choose a connected task folder in Settings.".into()),
+                }};
                 match result {
                     Ok(()) => {
                         self.capture = None;
@@ -1102,13 +1091,13 @@ impl App {
         let (Some(key), Some(root)) = (vault_memory_key(&self.view), self.cfg.vaults.get(self.draft.vault)) else { return };
         if self.cfg.vault_for.get(&key) != Some(root) {
             self.cfg.vault_for.insert(key, root.clone());
-            self.cfg.save();
+            self.persist();
         }
     }
 
     fn add_draft(&mut self) {
         let Some(root) = self.cfg.vaults.get(self.draft.vault).cloned() else {
-            self.error = Some("Add a vault folder in Settings first.".into());
+            self.error = Some("Choose a connected task folder in Settings.".into());
             return;
         };
         let today = Local::now().date_naive();
@@ -1117,6 +1106,10 @@ impl App {
             View::List(l) => Some(l.clone()),
             _ => None,
         };
+        if list.is_some() && !self.scanner.ready(&root) {
+            self.error = Some("Wait for the vault to load before adding a task to a list.".into());
+            return;
+        }
         let id = list.as_ref().map(|_| tasks::new_block_id());
         // A typed date phrase ("tomorrow", "nov 15") set the date, so leave it out of the
         // task's name. If the date was picked by hand, the text is kept exactly as typed.
@@ -1125,7 +1118,9 @@ impl App {
         } else {
             natural_date::parse(&self.draft.text, today).title
         };
+        let mut created = false;
         let result = tasks::add_task(&root, &text, self.draft.due, sched, id.as_deref()).and_then(|()| {
+            created = true;
             match (&id, &list) {
                 (Some(id), Some(l)) => self.meta.update(&root, id, |m| m.lists.push(l.clone())),
                 _ => Ok(()),
@@ -1138,6 +1133,11 @@ impl App {
                 self.error = None;
                 self.focus_new = true;
                 self.rescan();
+            }
+            Err(e) if created => {
+                self.draft.reset(self.cfg.default_due_date(today));
+                self.rescan();
+                self.error=Some(format!("Task saved in All. Add it to the list after refreshing. {e}"));
             }
             Err(e) => self.error = Some(e),
         }
@@ -1157,7 +1157,7 @@ impl App {
         ui.add_space(14.0);
 
         let all = self.tasks_for(&View::All, today);
-        let all_count = all.len();
+        let all_count = all.len() + self.outlook.count(&self.search);
         let overdue = all.iter().filter(|t| t.due.is_some_and(|d| d < today)).count();
         let today_list = self.tasks_for(&View::Today, today);
         let today_count = today_list.len();
@@ -1170,6 +1170,9 @@ impl App {
             self.view = View::Today;
         }
         ui.add_space(10.0);
+        if self.outlook.connected() && side_item(ui, Glyph::Text("⚑", blue()), "Outlook", self.outlook.count(&self.search), 0, self.view == View::Outlook).clicked(){
+            self.view = View::Outlook;
+        }
         let done_today = self.completed_in(Range::Today, today).len();
         if side_item(ui, Glyph::Done, "Completed", done_today, 0, self.view == View::Completed)
             .on_hover_text("Completed today")
@@ -1180,14 +1183,14 @@ impl App {
 
         if self.cfg.vaults.len() > 1 {
             ui.add_space(18.0);
-            ui.label(RichText::new("VAULTS").size(11.0).color(subtle()).family(fonts::bold()));
+            ui.label(RichText::new("FOLDERS").size(11.0).color(subtle()).family(fonts::bold()));
             ui.add_space(4.0);
             for v in self.cfg.vaults.clone() {
-                let name = vault_name(&v);
-                let count = self.tasks_for(&View::Vault(name.clone()), today).len();
-                let sel = self.view == View::Vault(name.clone());
+                let name = self.cfg.label(&v);
+                let count = self.tasks_for(&View::Vault(v.clone()), today).len();
+                let sel = self.view == View::Vault(v.clone());
                 if side_item(ui, Glyph::Text("◈", subtle()), &name, count, 0, sel).clicked() {
-                    self.view = View::Vault(name);
+                    self.view = View::Vault(v);
                 }
             }
         }
@@ -1308,7 +1311,7 @@ impl App {
             None => {
                 if !self.cfg.lists.contains(&name) {
                     self.cfg.lists.push(name.clone());
-                    self.cfg.save();
+                    self.persist();
                 }
                 self.view = View::List(name);
                 None
@@ -1320,10 +1323,15 @@ impl App {
 
     /// Renames a list, or deletes it when `to` is None. Tasks themselves are not touched.
     fn apply_list_rename(&mut self, from: &str, to: Option<String>) {
+        if self.scanner.incomplete(&self.cfg.vaults) {
+            self.error = Some("All vaults must load before changing a list across vaults.".into());
+            return;
+        }
         if let Err(e) = self.meta.rename_list(from, to.as_deref()) {
             self.error = Some(e);
             return;
         }
+        self.rescan();
         if let Some(root) = self.cfg.vault_for.remove(&format!("list:{from}"))
             && let Some(n) = &to {
                 self.cfg.vault_for.insert(format!("list:{n}"), root);
@@ -1336,7 +1344,7 @@ impl App {
             }
             _ => {}
         }
-        self.cfg.save();
+        self.persist();
         if self.view == View::List(from.to_string()) {
             self.view = match to {
                 Some(n) => View::List(n),
@@ -1349,10 +1357,11 @@ impl App {
 
     fn header(&mut self, ui: &mut egui::Ui, today: NaiveDate) {
         let (icon, title, sub) = match &self.view {
+            View::Outlook => (Glyph::Text("⚑",blue()), "Outlook".to_string(), None),
             View::All => (Glyph::Logo, "All Tasks".to_string(), None),
             View::Today => (Glyph::Text("★", star()), "Starred".to_string(), Some(today.format("%A, %B %-d").to_string())),
             View::Completed => (Glyph::Done, "Completed".to_string(), None),
-            View::Vault(v) => (Glyph::Text("◈", subtle()), v.clone(), None),
+            View::Vault(v) => (Glyph::Text("◈", subtle()), self.cfg.label(v), None),
             View::List(l) => (Glyph::List, l.clone(), None),
             View::Settings => (Glyph::Text("⚙", subtle()), "Settings".to_string(), None),
         };
@@ -1370,7 +1379,7 @@ impl App {
 
     fn new_task_row(&mut self, ui: &mut egui::Ui, today: NaiveDate) {
         if let View::Vault(name) = &self.view
-            && let Some(i) = self.cfg.vaults.iter().position(|v| &vault_name(v) == name) {
+            && let Some(i) = self.cfg.vaults.iter().position(|v| v == name) {
                 self.draft.vault = i;
             }
         if self.draft.vault >= self.cfg.vaults.len() {
@@ -1429,6 +1438,7 @@ impl App {
                     };
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.draft.text)
+                            .id(egui::Id::unique("new_task_input"))
                             .layouter(&mut layouter)
                             .hint_text(hint.as_str())
                             .frame(Frame::NONE)
@@ -1454,10 +1464,10 @@ impl App {
                             let before = self.draft.vault;
                             egui::ComboBox::from_id_salt("new_vault")
                                 .width(80.0)
-                                .selected_text(vault_name(&self.cfg.vaults[self.draft.vault]))
+                                .selected_text(self.cfg.label(&self.cfg.vaults[self.draft.vault]))
                                 .show_ui(ui, |ui| {
                                     for (i, v) in self.cfg.vaults.iter().enumerate() {
-                                        ui.selectable_value(&mut self.draft.vault, i, vault_name(v));
+                                        ui.selectable_value(&mut self.draft.vault, i, self.cfg.label(v));
                                     }
                                 });
                             if self.draft.vault != before {
@@ -1506,7 +1516,11 @@ impl App {
         let visible: Vec<&Task> = visible.iter().collect();
         let mut action = None;
 
-        if visible.is_empty() {
+        let has_flags = view == View::All && self.outlook.count(&self.search)>0;
+        if !has_flags && visible.is_empty() && self.scanner.incomplete(&self.cfg.vaults) {
+            return None;
+        }
+        if !has_flags && visible.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
                 let msg = match view {
@@ -1522,9 +1536,9 @@ impl App {
         let mut groups: Vec<(String, Color32, Vec<&Task>)> = Vec::new();
         if self.cfg.group_by_file {
             let mut sorted = visible.clone();
-            sorted.sort_by(|a, b| (&a.vault, a.rel_path(), a.line).cmp(&(&b.vault, b.rel_path(), b.line)));
+            sorted.sort_by(|a, b| (&a.vault_root, a.rel_path(), a.line).cmp(&(&b.vault_root, b.rel_path(), b.line)));
             for t in sorted {
-                let key = format!("{} / {}", t.vault, t.rel_path().trim_end_matches(".md"));
+                let key = format!("{} / {}", self.cfg.label(&t.vault_root), t.rel_path().trim_end_matches(".md"));
                 match groups.last_mut() {
                     Some((k, _, v)) if *k == key => v.push(t),
                     _ => groups.push((key, blue(), vec![t])),
@@ -1576,6 +1590,7 @@ impl App {
             click: &mut click,
         };
         list_scroll(ui, |ui| {
+            if view == View::All { self.outlook.show(ui, &self.search, false); }
             for (name, color, items) in &groups {
                 if !name.is_empty() {
                     ui.add_space(10.0);
@@ -1622,6 +1637,9 @@ impl App {
 
     fn completed_list(&mut self, ui: &mut egui::Ui, today: NaiveDate) -> Option<Action> {
         let visible = self.completed_in(self.range, today);
+        if visible.is_empty() && self.scanner.incomplete(&self.cfg.vaults) {
+            return None;
+        }
         if visible.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
@@ -1666,28 +1684,12 @@ impl App {
     fn settings(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         list_scroll(ui, |ui| {
-            section(ui, "Vault folders", "Each folder is scanned for .md files with open tasks.");
-            let mut remove = None;
-            for (i, v) in self.cfg.vaults.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    if ui.small_button("✖").on_hover_text("Remove").clicked() {
-                        remove = Some(i);
-                    }
-                    ui.label(vault_name(v)).on_hover_text(v.to_string_lossy());
-                });
-            }
-            if let Some(i) = remove {
-                self.cfg.vaults.remove(i);
-                changed = true;
-            }
-            if ui.button("+ Add vault folder…").clicked()
-                && let Some(p) = rfd::FileDialog::new().pick_folder()
-                    && !self.cfg.vaults.contains(&p) {
-                        self.cfg.vaults.push(p);
-                        changed = true;
-                    }
-
+            if let Err(e) = self.folder_settings(ui) { self.error = Some(e); }
             ui.add_space(20.0);
+            if outlook::ENABLED {
+                self.outlook.settings(ui);
+                ui.add_space(20.0);
+            }
             section(ui, "Excluded folders", "Any file whose path contains one of these is skipped (e.g. Recipes, Grocery lists, etc.).");
             let mut remove_ex = None;
             for (i, e) in self.cfg.excluded.iter().enumerate() {
@@ -1753,7 +1755,7 @@ impl App {
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let differs = self.shortcut_buf.trim() != self.cfg.capture_shortcut;
                 if (ui.add_enabled(differs, egui::Button::new("Apply")).clicked() || (enter && differs))
-                    && self.hotkey.set(self.shortcut_buf.trim()).is_ok()
+                    && self.hotkey.as_mut().is_some_and(|h|h.set(self.shortcut_buf.trim()).is_ok())
                 {
                     self.cfg.capture_shortcut = self.shortcut_buf.trim().to_string();
                     changed = true;
@@ -1765,16 +1767,16 @@ impl App {
                     .size(12.0)
                     .color(subtle()),
             );
-            if let Some(e) = &self.hotkey.error {
+            if let Some(e) = self.hotkey.as_ref().and_then(|h|h.error.as_ref()) {
                 ui.label(RichText::new(format!("⚠ {e}")).color(red()));
             }
             ui.horizontal(|ui| {
                 ui.label("Add tasks to");
                 let current = self.capture_root();
-                let label = current.as_deref().map(vault_name).unwrap_or_else(|| "No vault".into());
+                let label = current.as_deref().map(|v| self.cfg.label(v)).unwrap_or_else(|| "Choose a folder".into());
                 egui::ComboBox::from_id_salt("capture_vault").width(140.0).selected_text(label).show_ui(ui, |ui| {
                     for v in &self.cfg.vaults {
-                        if ui.selectable_label(current.as_ref() == Some(v), vault_name(v)).clicked() {
+                        if ui.selectable_label(current.as_ref() == Some(v), self.cfg.label(v)).clicked() {
                             self.cfg.capture_vault = Some(v.clone());
                             changed = true;
                         }
@@ -1790,7 +1792,7 @@ impl App {
             section(ui, "Sound", "");
             ui.horizontal(|ui| {
                 if ui.checkbox(&mut self.cfg.sounds, "Play sounds").changed() {
-                    self.cfg.save();
+                    self.persist();
                 }
                 if ui.small_button("▶ Bell").on_hover_text("Plays when you complete a task").clicked() {
                     play(Sound::Bell);
@@ -1808,7 +1810,7 @@ impl App {
                 for a in Appearance::ALL {
                     if ui.selectable_label(self.cfg.appearance == a, a.label()).clicked() && self.cfg.appearance != a {
                         self.cfg.appearance = a;
-                        self.cfg.save();
+                        self.persist();
                     }
                 }
             });
@@ -1825,7 +1827,7 @@ impl App {
                     });
                 if self.cfg.font != before {
                     fonts::apply(ui.ctx(), self.cfg.font);
-                    self.cfg.save();
+                    self.persist();
                 }
             });
             ui.horizontal(|ui| {
@@ -1844,6 +1846,7 @@ impl App {
             changed |= ui.checkbox(&mut self.cfg.hide_future_start, "Hide tasks whose start date (🛫) is in the future").changed();
 
             ui.add_space(20.0);
+            if self.cfg.vaults.iter().any(|v|self.scanner.plugin(v,TASKS_PLUGIN).is_some_and(|s|!matches!(s,PluginState::Missing))) {
             section(
                 ui,
                 "Obsidian plugins",
@@ -1858,10 +1861,11 @@ impl App {
                 ui.label(RichText::new(name).family(fonts::bold()).color(text()));
                 ui.label(RichText::new(why).size(12.0).color(subtle()));
                 for v in &self.cfg.vaults {
-                    let (mark, state) = match plugin_state(v, id) {
-                        PluginState::Enabled => (Glyph::Done, "installed and enabled"),
-                        PluginState::InstalledOff => (Glyph::Partial, "installed but not enabled"),
-                        PluginState::Missing => (Glyph::Missing, "not installed"),
+                    let (mark, state) = match self.scanner.plugin(v, id) {
+                        None => (Glyph::Partial, "not checked yet"),
+                        Some(PluginState::Enabled) => (Glyph::Done, "installed and enabled"),
+                        Some(PluginState::InstalledOff) => (Glyph::Partial, "installed but not enabled"),
+                        Some(PluginState::Missing) => (Glyph::Missing, "not installed"),
                     };
                     ui.horizontal(|ui| {
                         ui.add_space(6.0);
@@ -1872,18 +1876,19 @@ impl App {
             }
 
             ui.add_space(20.0);
+            }
             section(ui, "About", "");
             ui.label(RichText::new(format!(
-                "New tasks are added to \"{}\" at the root of the chosen vault.\nStarring a task sets its ⏳ scheduled date to today (Tasks plugin format).\n{} open tasks, last scan took {} ms.",
+                "New tasks are added to \"{}\" at the root of the chosen folder.\nStarring a task sets its ⏳ scheduled date to today (Tasks plugin format).\n{} open tasks, last scan took {} ms.",
                 tasks::INBOX_FILE,
                 self.tasks.iter().filter(|t| !t.completed).count(),
                 self.scan_ms
             )).color(subtle()));
         });
         if changed {
-            self.cfg.save();
+            self.persist();
             if let View::Vault(v) = &self.view
-                && !self.cfg.vaults.iter().any(|p| &vault_name(p) == v) {
+                && !self.cfg.vaults.contains(v) {
                     self.view = View::All;
                 }
             self.rescan();
@@ -2162,7 +2167,9 @@ fn task_row(ui: &mut egui::Ui, t: &Task, today: NaiveDate, show_file: bool, r: &
         });
         if bg.double_clicked() {
             // Double-clicking the row (anywhere but the name) opens or closes its notes and lists.
-            toggle_expanded(r, &key);
+            if let Some(a) = toggle_expanded(r, &key) {
+                action = Some(a);
+            }
         } else if bg.clicked() {
             let m = ui.input(|i| i.modifiers);
             *r.click = Some(RowClick { key: key.clone(), toggle: m.command, range: m.shift });
@@ -2173,7 +2180,7 @@ fn task_row(ui: &mut egui::Ui, t: &Task, today: NaiveDate, show_file: bool, r: &
         let mut checked = false;
         let cb = task_checkbox(ui, &mut checked);
         if t.recurrence.is_some() {
-            if cb.on_hover_text("Recurring task: opens in Obsidian so the Tasks plugin can create the next one").clicked() {
+            if cb.on_hover_text("Recurring task · requires the Obsidian Tasks plugin").clicked() {
                 action = Some(Action::Open(t.clone()));
             }
         } else if checked {
@@ -2251,7 +2258,7 @@ fn task_row(ui: &mut egui::Ui, t: &Task, today: NaiveDate, show_file: bool, r: &
                         let l = ui
                             .add(egui::Label::new(RichText::new(parts.join("  ·  ")).size(11.5).color(subtle())).sense(Sense::click()))
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(format!("Open in Obsidian\n{} / {} (line {})", t.vault, t.rel_path(), t.line + 1));
+                            .on_hover_text(format!("Open source note\n{} / {} (line {})", t.vault, t.rel_path(), t.line + 1));
                         if l.hovered() {
                             let y = l.rect.bottom() - 1.0;
                             ui.painter().hline(l.rect.x_range(), y, Stroke::new(1.0, subtle()));
@@ -2295,8 +2302,10 @@ fn task_row(ui: &mut egui::Ui, t: &Task, today: NaiveDate, show_file: bool, r: &
             // Laid out right to left: star, notes, then the date chip, whose width varies.
             // Keeping it leftmost stops the notes button from shifting between rows.
             let open = r.expanded.as_ref() == Some(&key);
-            if notes_button(ui, has_notes, open).clicked() {
-                toggle_expanded(r, &key);
+            if notes_button(ui, has_notes, open).clicked()
+                && let Some(a) = toggle_expanded(r, &key)
+            {
+                action = Some(a);
             }
             let resp = match t.due {
                 Some(d) => date_chip(ui, d, today),
@@ -2407,13 +2416,14 @@ fn drag_label(ctx: &egui::Context) {
         });
 }
 
-fn toggle_expanded(r: &mut RowUi, key: &TaskKey) {
+/// Opens or closes a task's notes panel. Notes being edited are saved, not dropped.
+fn toggle_expanded(r: &mut RowUi, key: &TaskKey) -> Option<Action> {
     if r.expanded.as_ref() == Some(key) {
         *r.expanded = None;
     } else {
         *r.expanded = Some(key.clone());
     }
-    *r.notes_edit = None;
+    finish_notes_edit(r.notes_edit)
 }
 
 fn text_format(size: f32, color: Color32, bold: bool) -> egui::text::TextFormat {
@@ -2474,15 +2484,15 @@ fn task_menu(ui: &mut egui::Ui, t: &Task, task_lists: &[String], r: &mut RowUi) 
     }
     if ui.button("Notes and lists").clicked() {
         *r.expanded = Some(key);
-        *r.notes_edit = None;
+        out = finish_notes_edit(r.notes_edit);
     }
-    if ui.button("Open in Obsidian").clicked() {
+    if ui.button("Open source note").clicked() {
         out = Some(Action::Open(t.clone()));
     }
     if r.vaults.len() > 1 {
-        ui.menu_button("Move to vault", |ui| {
+        ui.menu_button("Move to folder", |ui| {
             for v in r.vaults.iter().filter(|v| **v != t.vault_root) {
-                if ui.button(vault_name(v)).on_hover_text(format!("Moves the task to {} in {}", tasks::INBOX_FILE, vault_name(v))).clicked() {
+                if ui.button(folders::label(r.vaults, v)).on_hover_text(format!("Moves the task to {} in {}", tasks::INBOX_FILE, vault_name(v))).clicked() {
                     out = Some(Action::Bulk(BulkOp::MoveToVault(v.clone()), vec![t.clone()]));
                 }
             }
@@ -2533,8 +2543,13 @@ fn details_panel(ui: &mut egui::Ui, t: &Task, meta: Option<&TaskMeta>, task_list
                 let editing = r.notes_edit.as_ref().is_some_and(|e| e.key == key);
                 if editing {
                     let e = r.notes_edit.as_mut().unwrap();
+                    let id = ui.make_persistent_id(("notes_edit", &key));
+                    // Cmd+Enter saves. Taken before the field sees it so it doesn't add a new line.
+                    let save = ui.memory(|m| m.has_focus(id))
+                        && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
                     let resp = ui.add(
                         egui::TextEdit::multiline(&mut e.buf)
+                            .id(id)
                             .hint_text("Markdown works: - bullets, **bold**, *italic*, `code`, # headings")
                             .desired_width(f32::INFINITY)
                             .desired_rows(4)
@@ -2544,13 +2559,16 @@ fn details_panel(ui: &mut egui::Ui, t: &Task, meta: Option<&TaskMeta>, task_list
                         resp.request_focus();
                         e.focus = false;
                     }
-                    ui.label(RichText::new("Saves when you click away. Esc cancels.").size(11.0).color(faint()));
-                    if resp.lost_focus() {
-                        let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                        if !cancelled && e.buf.trim_end() != notes {
-                            out = Some(Action::SaveNotes(t.clone(), e.buf.clone()));
+                    ui.label(RichText::new("Cmd+Enter or click away to save. Esc cancels.").size(11.0).color(faint()));
+                    if save {
+                        resp.surrender_focus();
+                        out = finish_notes_edit(r.notes_edit);
+                    } else if resp.lost_focus() {
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            *r.notes_edit = None;
+                        } else {
+                            out = finish_notes_edit(r.notes_edit);
                         }
-                        *r.notes_edit = None;
                     }
                 } else {
                     let start_edit = if notes.trim().is_empty() {
@@ -2565,7 +2583,13 @@ fn details_panel(ui: &mut egui::Ui, t: &Task, meta: Option<&TaskMeta>, task_list
                             .clicked()
                     };
                     if start_edit {
-                        *r.notes_edit = Some(NotesEdit { key: key.clone(), buf: notes.to_string(), focus: true });
+                        *r.notes_edit = Some(NotesEdit {
+                            key: key.clone(),
+                            task: t.clone(),
+                            orig: notes.to_string(),
+                            buf: notes.to_string(),
+                            focus: true,
+                        });
                     }
                 }
 
@@ -2757,7 +2781,7 @@ fn completed_row(ui: &mut egui::Ui, t: &Task) -> Option<Action> {
         let mut checked = true;
         let cb = task_checkbox(ui, &mut checked);
         if t.recurrence.is_some() {
-            if cb.on_hover_text("Recurring task: opens in Obsidian, since the Tasks plugin already created the next one").clicked() {
+            if cb.on_hover_text("Recurring task · requires the Obsidian Tasks plugin").clicked() {
                 action = Some(Action::Open(t.clone()));
             }
         } else if cb.on_hover_text("Uncheck to reopen").clicked() {
@@ -2769,7 +2793,7 @@ fn completed_row(ui: &mut egui::Ui, t: &Task) -> Option<Action> {
             let resp = ui
                 .add(egui::Label::new(title).sense(Sense::click()).wrap())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("Open in Obsidian\n{} / {} (line {})", t.vault, t.rel_path(), t.line + 1));
+                .on_hover_text(format!("Open source note\n{} / {} (line {})", t.vault, t.rel_path(), t.line + 1));
             if resp.clicked() {
                 action = Some(Action::Open(t.clone()));
             }
@@ -2988,7 +3012,13 @@ fn has_advanced_uri(vault_root: &std::path::Path) -> bool {
     plugin_state(vault_root, ADV_URI_PLUGIN) == PluginState::Enabled
 }
 
-fn open_in_obsidian(t: &Task) {
+fn open_source(t: &Task) -> Result<(),String> {
+    if !t.vault_root.join(".obsidian").is_dir() {
+        folders::reveal(&t.file);
+        return if t.recurrence.is_some() {
+            Err("Recurring tasks need the Obsidian Tasks plugin. The original line is unchanged.".into())
+        } else { Ok(()) };
+    }
     use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
     let vault = utf8_percent_encode(&t.vault, NON_ALPHANUMERIC).to_string();
     let path = utf8_percent_encode(&t.rel_path(), NON_ALPHANUMERIC).to_string();
@@ -2997,7 +3027,7 @@ fn open_in_obsidian(t: &Task) {
     } else {
         format!("obsidian://open?vault={vault}&file={path}")
     };
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    std::process::Command::new("open").arg(url).spawn().map(|_|()).map_err(|e|e.to_string())
 }
 
 fn date_bucket(d: Option<NaiveDate>, today: NaiveDate) -> &'static str {
@@ -3021,9 +3051,12 @@ fn setup_style(ctx: &egui::Context) {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.last_scan.elapsed() >= RESCAN_EVERY {
-            self.rescan();
-        }
+        self.render(ui);
+    }
+}
+impl App {
+    fn render(&mut self,ui:&mut egui::Ui){
+        self.poll_scans(ui.ctx());
         ui.ctx().request_repaint_after(RESCAN_EVERY);
         let ctx = ui.ctx().clone();
         let dark = self.cfg.appearance.is_dark(&ctx);
@@ -3032,12 +3065,24 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(dock_icon(dark))));
             self.applied_dark = Some(dark);
         }
+        if self.cfg.vaults.is_empty() {
+            self.hotkey=None;
+            self.welcome(ui);
+            return;
+        }
+        if self.hotkey.is_none() && !cfg!(test){
+            self.hotkey = Some(capture::Hotkey::new(&ctx,&self.cfg.capture_shortcut));
+        }
+        self.outlook.poll(&ctx);
+        self.backups(&ctx);
         self.handle_menu(&ctx);
         self.capture_window(&ctx);
         // Switching views (vault, list, Starred, Completed…) closes any open notes panel.
         if self.view != self.shown_view {
             self.expanded = None;
-            self.notes_edit = None;
+            if let Some(a) = finish_notes_edit(&mut self.notes_edit) {
+                self.run(a);
+            }
             self.title_edit = None;
             self.selection.clear();
             self.cursor = None;
@@ -3059,12 +3104,26 @@ impl eframe::App for App {
             .frame(Frame::new().fill(main_bg()).inner_margin(Margin { left: 40, right: 40, top: 28, bottom: 0 }))
             .show(ui, |ui| {
                 self.header(ui, today);
+                if let Some(e) = &self.folders.warning {
+                    ui.colored_label(red(), format!("Settings or backup issue · {e}"));
+                }
+                if let Some(buf) = &mut self.folders.draft {
+                    ui.label("Unsaved edit · review the current task before pasting your changes.");
+                    ui.add(egui::TextEdit::multiline(buf).desired_rows(2).desired_width(f32::INFINITY));
+                    ui.horizontal(|ui|{
+                        if ui.button("Copy draft").clicked(){ui.ctx().copy_text(self.folders.draft.clone().unwrap());}
+                        if ui.button("Dismiss").clicked(){self.folders.draft=None;}
+                    });
+                }
+                self.scan_status(ui);
                 if let Some(e) = &self.error {
                     ui.label(RichText::new(format!("⚠ {e}")).color(red()));
                     ui.add_space(6.0);
                 }
                 if self.view == View::Settings {
                     self.settings(ui);
+                } else if self.view == View::Outlook {
+                    list_scroll(ui, |ui|self.outlook.show(ui,&self.search,true));
                 } else if self.view == View::Completed {
                     ui.horizontal(|ui| {
                         for r in Range::ALL {
@@ -3146,12 +3205,12 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 680.0])
             .with_min_inner_size([640.0, 360.0])
-            .with_title("Vault Tasks")
+            .with_title(if cfg!(feature="preview") {"Vault Tasks Preview"} else {"Vault Tasks"})
             // Without this eframe swaps in its default icon in the Dock.
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("icon.png")),
         ..Default::default()
     };
-    eframe::run_native("Vault Tasks", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("Vault Tasks", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
 }
 
 #[cfg(test)]
@@ -3179,3 +3238,6 @@ mod tests {
         assert_eq!(c.default_due_date(d("2026-11-13")), Some(d("2026-11-13"))); // Fri
     }
 }
+
+#[cfg(test)]
+mod smoke;

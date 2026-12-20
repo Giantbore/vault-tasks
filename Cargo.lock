@@ -4233,8 +4233,9 @@ dependencies = [
 
 [[package]]
 name = "vault-tasks"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "base64",
  "chrono",
  "dirs",
  "eframe",
@@ -4248,6 +4249,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "url",
  "walkdir",
 ]
 
