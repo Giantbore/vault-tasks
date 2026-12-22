@@ -183,7 +183,7 @@ pub struct FileCache(std::collections::HashMap<PathBuf, (Stamp, Vec<Task>)>);
 pub fn scan(root: &Path, excluded: &[String], mut progress: impl FnMut(&Path),
             errors: &mut Vec<(PathBuf, String)>, cache: &mut FileCache) -> Result<Vec<Task>, String> {
     if storage::trashed(root) {
-        return Err("This folder is in the Trash. Put it back, then reopen Vault Tasks.".into());
+        return Err("This folder is in the Trash. Put it back, then reopen Checkmarkdown.".into());
     }
     if fs::symlink_metadata(root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Err("Folder not found. It may have been moved or put in the Trash.".into());
@@ -454,6 +454,7 @@ pub fn set_due(task: &Task, date: Option<NaiveDate>) -> Result<(), String> {
     rewrite_line(task, |line| Ok(replace_date_field(line, &DUE_RE, "📅", date)))
 }
 
+/// Keeps the name the app had before Checkmarkdown, so existing notes are still found.
 pub const INBOX_FILE: &str = "Vault Tasks.md";
 
 /// Appends a new task to the app-managed file at the root of the vault.
@@ -522,7 +523,7 @@ fn append_line(vault_root: &Path, note: &str, line: &str) -> Result<(Option<Vec<
         Some(text) => std::str::from_utf8(text).map_err(|e|e.to_string())?.to_string(),
         None => {
             if path == vault_root.join(INBOX_FILE) {
-                "# Vault Tasks\n\nTasks created in the Vault Tasks app.\n\n".to_string()
+                "# Vault Tasks\n\nTasks created in the Checkmarkdown app.\n\n".to_string()
             } else {
                 let title = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                 format!("# {title}\n\n")

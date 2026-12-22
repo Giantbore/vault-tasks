@@ -262,7 +262,7 @@ fn authorize(client: &str, cancel: &AtomicBool) -> Result<String> {
                     continue;
                 }
                 if let Some(result) = callback(&line, &state) {
-                    let _=stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\nReturn to Vault Tasks to check your connection. You can close this window.");
+                    let _=stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\nReturn to Checkmarkdown to check your connection. You can close this window.");
                     let code = result?;
                     return Ok(form_urlencoded::Serializer::new(String::new())
                         .extend_pairs([

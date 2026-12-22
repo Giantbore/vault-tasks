@@ -3,13 +3,13 @@ title: README
 date created: 2026-11-09T18:44
 date modified: 2026-11-10T11:09
 ---
-# Vault Tasks
+# Checkmarkdown
 
-A native macOS task list for local Markdown files, and optional Obsidian vaults. Start with **On My Mac** and add other folders when you want them. No Vault Tasks account is needed.
+A native macOS task list for local Markdown files, and optional Obsidian vaults. Start with **On My Mac** and add other folders when you want them. No Checkmarkdown account is needed.
 
 > **0.4.0 development preview.** See the [Mac preview guide](docs/mac-preview.md) for testing, storage, backups and Microsoft setup. Multi-device iCloud editing is experimental. Use disposable files until live sync and sign-in checks pass. The [product roadmap](docs/product-roadmap.md) describes the planned release.
 
-![Vault Tasks](docs/screenshot.png)
+![Checkmarkdown](docs/screenshot.png)
 
 ## Features
 
@@ -51,52 +51,59 @@ A native macOS task list for local Markdown files, and optional Obsidian vaults.
 - **Lists:** make your own lists under Lists in the sidebar. Add tasks by dragging them onto a list, from a task's notes panel, by right-clicking a task, or with Move to list.
 - Notes and list membership are saved in `.vault-tasks.json` at each folder’s root. Keep this hidden file alongside your Markdown. The first time a task gets notes, a list or a new position from dragging (in the list or the Kanban view), the app adds an Obsidian block ID (`^vt-abc123`) to the end of its line so it can find the task again after edits.
 
-## Requirements
-- A Mac running macOS 11 or later (Apple Silicon or Intel).
-- Obsidian is optional. For recurring tasks, use the Obsidian Tasks plugin to generate the next occurrence.
-- To build locally, install the Rust toolchain and Apple’s command line tools. The preview uses a local ad hoc signature.
-
 ## Install
+Checkmarkdown is free and runs on any Mac with macOS 11 or later, Apple Silicon or Intel. Obsidian is optional.
 
-For the isolated preview, build locally using the commands below. It has separate settings and can coexist with your regular app.
+1. Go to the [latest release](https://github.com/Giantbore/vault-tasks/releases/latest). Under **Assets**, click the file ending in `.dmg` to download it.
+2. Open the downloaded file and drag **Checkmarkdown** onto the **Applications** folder.
+3. Open **Checkmarkdown** from Applications. The first time, macOS blocks it. Follow the steps below to allow it.
 
-```sh
-./bundle.sh --preview --install
-```
-This quits the preview if it's open, installs it to `~/Applications` and reopens it. Run it again after each change.
+### Open It the First Time
+macOS shows a warning because Checkmarkdown is a free project without a paid Apple Developer signature. Only continue if you downloaded it from this page.
 
-### Build from source
-These steps assume you haven't used Rust before. Run each command in the Terminal app.
-1. Install the Xcode command line tools, which Rust needs to build Mac apps. Skip this if you already have them.
-```bash
-xcode-select --install
-```
-1. Install Rust with rustup. Accept the default options when it asks, then close and reopen Terminal.
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
-1. Download the source code. Use a checkout containing the preview changes.
-```bash
-git clone https://github.com/thomaspeterson2/vault-tasks.git
-```
-```bash
-cd vault-tasks
-```
-1. Build it. The first build downloads libraries and takes a few minutes.
-```bash
-cargo build --release
-```
-1. Run it.
-```bash
-./target/release/vault-tasks
-```
+**macOS 15 or later**
+1. Open Checkmarkdown. When the warning appears, click **Done**.
+2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+3. Next to the message about Checkmarkdown, click **Open Anyway**, then confirm with your password or Touch ID.
 
-#### Put It in Applications
-To get a proper app with an icon that you can open from Launchpad or Spotlight, build the app bundle and install it. This quits the app if it's open, updates your existing copy in `/Applications` or `~/Applications` (new installs go to `~/Applications`) and reopens it:
-```bash
-./bundle.sh --install
-```
-Run the same command again after pulling new changes to update it. Other options: `--universal` builds one app for both Apple Silicon and Intel, and `--zip` also writes a zip of the app to `target/`.
+**macOS 14 or earlier**
+1. In Applications, right-click **Checkmarkdown** and choose **Open**.
+2. Click **Open** again.
+
+After that, it opens like any other app. If you'd rather skip the warning, you can [build it yourself](#build-from-source).
+
+### Update
+Quit Checkmarkdown, download the newest `.dmg` and drag the app to Applications again. Choose **Replace** when asked. Your tasks and settings stay where they are. macOS may ask you to allow the new version once.
+
+**Coming from Vault Tasks?** Checkmarkdown is the new name for the same app. Quit Vault Tasks, install Checkmarkdown, then drag the old app to the Trash. Your tasks, notes and settings carry over. Some files keep the old name, such as `Vault Tasks.md` and `.vault-tasks.json`, so nothing gets lost.
+
+### Uninstall
+Quit Checkmarkdown and drag it from Applications to the Trash. Your Markdown files stay in their folders. Tasks kept in **On My Mac** are stored in `~/Library/Application Support/vault-tasks`, so keep that folder if you want them.
+
+### Build from Source
+You only need this if you want to change the code or build the app yourself. Run each command in the Terminal app. It's fine if you haven't used Rust before.
+
+1. Install Apple's command line tools. Skip this if you already have them.
+   ```bash
+   xcode-select --install
+   ```
+2. Install Rust. Accept the default options, then close and reopen Terminal.
+   ```bash
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   ```
+3. Download the source code.
+   ```bash
+   git clone https://github.com/Giantbore/vault-tasks.git
+   cd vault-tasks
+   ```
+4. Build and install the app. The first build takes a few minutes.
+   ```bash
+   ./bundle.sh --install
+   ```
+
+The app opens when it's done. It updates the copy you already have, or installs to the Applications folder inside your home folder if you don't have one. To update later, run `git pull` and then `./bundle.sh --install` again.
+
+To test changes beside your regular app, use `./bundle.sh --preview --install`. The preview has its own settings. See the [Mac preview guide](docs/mac-preview.md).
 
 ## First-Time Setup
 
@@ -173,8 +180,20 @@ cargo clippy
 
 GitHub Actions builds, lints and tests every push.
 
+### Publish a Release
+1. Change `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, then commit and push both.
+2. Tag that commit with the same version and push the tag.
+   ```bash
+   git tag v0.4.0
+   git push origin v0.4.0
+   ```
+3. GitHub Actions tests the app, builds the `.dmg` for Apple Silicon and Intel, and attaches it to a draft release.
+4. Open the draft on the Releases page, add what's new, and click **Publish release**.
+
+To make the same file on your Mac, run `./bundle.sh --universal --dmg`. It's saved in `target/`.
+
 ## About
-Vault Tasks was built with [Claude Code](https://claude.com/claude-code). It's a personal project that I maintain in my spare time, so issues and pull requests are welcome, but replies may be slow.
+Checkmarkdown was built with [Claude Code](https://claude.com/claude-code). It's a personal project that I maintain in my spare time, so issues and pull requests are welcome, but replies may be slow.
 
 Built with [egui](https://github.com/emilk/egui). The bundled fonts, Manrope and Source Serif 4, are under the SIL Open Font License (see `assets/fonts/README.md`).
 
