@@ -83,7 +83,7 @@ impl Config {
             && previous != &data
         {
             if storage::read(p)?.as_ref() != Some(previous) {
-                return Err("Settings changed in another copy. Reopen Vault Tasks first.".into());
+                return Err("Settings changed in another copy. Reopen Checkmarkdown first.".into());
             }
             let recovery = root.join("config.previous.json");
             storage::check(root, &recovery)?;
@@ -146,7 +146,7 @@ impl Config {
         for existing in &self.vaults {
             let root = existing.canonicalize().unwrap_or_else(|_| existing.clone());
             if root.starts_with(&candidate) || candidate.starts_with(&root) {
-                return Err("This folder overlaps a folder already in Vault Tasks.".into());
+                return Err("This folder overlaps a folder already in Checkmarkdown.".into());
             }
         }
         Ok(())
@@ -167,7 +167,7 @@ pub(super) fn label(roots: &[PathBuf], root: &Path) -> String {
     name
 }
 
-const ADD_FOLDER_HINT: &str = "Use your Obsidian vault, an iCloud Drive folder or any folder on this Mac. Vault Tasks finds tasks in its .md files and saves new tasks and their details there.";
+const ADD_FOLDER_HINT: &str = "Use your Obsidian vault, an iCloud Drive folder or any folder on this Mac. Checkmarkdown finds tasks in its .md files and saves new tasks and their details there.";
 enum Request {
     Connect(PathBuf, bool),
     Transfer(PathBuf, PathBuf),
@@ -359,7 +359,7 @@ impl App {
             }
             Request::Export(path) => {
                 if let Some(file) = rfd::FileDialog::new()
-                    .set_file_name("Vault Tasks.vtbackup")
+                    .set_file_name("Checkmarkdown.vtbackup")
                     .save_file()
                 {
                     let archive = Archive::capture(&path, &self.cfg.lists, &self.cfg.excluded)?;
@@ -414,7 +414,7 @@ impl App {
         }
     }
     fn ask_restore(&mut self) -> Result<(), String> {
-        let mut picker = rfd::FileDialog::new().add_filter("Vault Tasks backup", &["vtbackup"]);
+        let mut picker = rfd::FileDialog::new().add_filter("Checkmarkdown backup", &["vtbackup"]);
         if backup::directory().is_dir() {
             picker = picker.set_directory(backup::directory());
         }
@@ -431,7 +431,7 @@ impl App {
             Request::Connect(path, cloud) => (
                 "Connect this folder?",
                 format!(
-                    "{}\nVault Tasks reads Markdown here and edits task lines in place. Notes and lists use .vault-tasks.json. {}",
+                    "{}\nCheckmarkdown reads Markdown here and edits task lines in place. Notes and lists use .vault-tasks.json. {}",
                     path.display(),
                     if *cloud {
                         "Apple syncs this folder. Multi-device editing is experimental. Keep a backup."
@@ -516,7 +516,7 @@ impl App {
                         glyph(ui, 44., Glyph::Logo);
                         ui.add_space(8.);
                         ui.label(
-                            RichText::new("Vault Tasks")
+                            RichText::new("Checkmarkdown")
                                 .family(fonts::heading())
                                 .size(34.)
                                 .color(text()),

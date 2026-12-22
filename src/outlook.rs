@@ -200,7 +200,7 @@ impl Outlook {
         section(
             ui,
             "Outlook · flagged email",
-            "Optional. Microsoft grants basic read access across the mailbox. Vault Tasks requests flagged messages only, without bodies or attachments.",
+            "Optional. Microsoft grants basic read access across the mailbox. Checkmarkdown requests flagged messages only, without bodies or attachments.",
         );
         ui.label(RichText::new("Subjects and links stay in memory. Checking off a message only marks it done on this Mac.").size(12.5).color(subtle()));
         if self.connected() {

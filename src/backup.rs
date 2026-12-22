@@ -96,7 +96,7 @@ impl Archive {
     }
     pub fn load(path: &Path) -> Result<Self, String> {
         let archive: Self = serde_json::from_slice(&fs::read(path).map_err(io)?)
-            .map_err(|e| format!("Invalid Vault Tasks backup: {e}"))?;
+            .map_err(|e| format!("Invalid Checkmarkdown backup: {e}"))?;
         archive.validate()?;
         Ok(archive)
     }

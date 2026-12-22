@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds "Vault Tasks.app".
+# Builds "Checkmarkdown.app".
 # Usage: ./bundle.sh [--install] [--universal] [--dmg] [--zip] [--preview] [--sandbox] [--outlook]
 #   (no flags)   build for this Mac into target/bundle.noindex
 #   --preview    build a separate preview with its own app data and bundle ID
@@ -7,8 +7,8 @@
 #   --outlook    include the unfinished Outlook flags feature
 #   --install    also quit, update and reopen the installed app (in /Applications or ~/Applications)
 #   --universal  build one app that runs on Apple Silicon and Intel Macs
-#   --dmg        also write target/Vault-Tasks-<version>.dmg, the installer used for releases
-#   --zip        also write target/Vault-Tasks-<version>-macOS.zip for sharing
+#   --dmg        also write target/Checkmarkdown-<version>.dmg, the installer used for releases
+#   --zip        also write target/Checkmarkdown-<version>-macOS.zip for sharing
 # The ".noindex" folder keeps Spotlight from listing build copies as extra apps.
 set -e
 cd "$(dirname "$0")"
@@ -30,12 +30,14 @@ done
 
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 
-NAME="Vault Tasks"
+NAME="Checkmarkdown"
+# The app was called Vault Tasks before 0.4.0. The bundle ID, settings folder and
+# program name keep that name so settings and permissions carry over.
 IDENTIFIER=com.local.vault-tasks
 BUILD_ARGS=(--locked --release)
 SIGN_ARGS=()
 if [[ $PREVIEW == 1 ]]; then
-  NAME="Vault Tasks Preview"
+  NAME="Checkmarkdown Preview"
   IDENTIFIER=com.local.vault-tasks.preview
   BUILD_ARGS+=(--features preview)
 fi
@@ -43,7 +45,7 @@ if [[ $OUTLOOK == 1 ]]; then
   BUILD_ARGS+=(--features outlook)
 fi
 if [[ $SANDBOX == 1 ]]; then
-  NAME="Vault Tasks Sandbox"
+  NAME="Checkmarkdown Sandbox"
   IDENTIFIER=com.local.vault-tasks.sandbox
   SIGN_ARGS+=(--entitlements VaultTasks.entitlements)
 fi
@@ -84,7 +86,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Vault Tasks reads your flagged messages in Mail and clears a flag when you check the message off.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Checkmarkdown reads your flagged messages in Mail and clears a flag when you check the message off.</string>
 </dict>
 </plist>
 PLIST
@@ -144,6 +146,15 @@ if [[ $INSTALL == 1 ]]; then
       exit 1
     fi
   fi
+  # Rename a copy installed under the app's old name, so there aren't two.
+  for dir in /Applications ~/Applications; do
+    OLD="$dir/${NAME/Checkmarkdown/Vault Tasks}.app"
+    if [[ -d "$OLD" && -w "$OLD" && ! -e "$dir/$NAME.app" ]] && mv "$OLD" "$dir/$NAME.app"; then
+      DEST="$dir/$NAME.app"
+      echo "Renamed $OLD to $NAME.app"
+      break
+    fi
+  done
   mkdir -p "$DEST"
   # Update in place so macOS keeps treating it as the same app.
   rsync -a --delete "$APP/" "$DEST/"

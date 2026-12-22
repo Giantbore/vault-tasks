@@ -44,17 +44,17 @@ jobs:
       - name: Check the .dmg
         run: |
           MOUNT=$(mktemp -d)
-          hdiutil attach target/Vault-Tasks-*.dmg -nobrowse -readonly -mountpoint "$MOUNT"
+          hdiutil attach target/Checkmarkdown-*.dmg -nobrowse -readonly -mountpoint "$MOUNT"
           ls -la "$MOUNT"
           test "$(readlink "$MOUNT/Applications")" = /Applications
-          codesign --verify --strict --verbose=2 "$MOUNT/Vault Tasks.app"
-          lipo "$MOUNT/Vault Tasks.app/Contents/MacOS/vault-tasks" -verify_arch arm64 x86_64
+          codesign --verify --strict --verbose=2 "$MOUNT/Checkmarkdown.app"
+          lipo "$MOUNT/Checkmarkdown.app/Contents/MacOS/vault-tasks" -verify_arch arm64 x86_64
           hdiutil detach "$MOUNT"
 
       - uses: actions/upload-artifact@v4
         with:
           name: dmg
-          path: target/Vault-Tasks-*.dmg
+          path: target/Checkmarkdown-*.dmg
           if-no-files-found: error
 
   draft-release:
@@ -79,10 +79,10 @@ jobs:
 
           ## Install
           1. Download the **.dmg** file below and open it.
-          2. Drag **Vault Tasks** onto **Applications**, then open it from there.
+          2. Drag **Checkmarkdown** onto **Applications**, then open it from there.
           3. The first time, macOS blocks it. Follow [Open It the First Time](https://github.com/$GH_REPO#open-it-the-first-time) to allow it.
 
           Works on Apple Silicon and Intel Macs running macOS 11 or later.
           NOTES
-          gh release create "$GITHUB_REF_NAME" Vault-Tasks-*.dmg --verify-tag --draft \
-            --title "Vault Tasks ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" Checkmarkdown-*.dmg --verify-tag --draft \
+            --title "Checkmarkdown ${GITHUB_REF_NAME#v}" --notes-file notes.md

@@ -24,7 +24,7 @@ const STEPS: [(&str, &[Line]); 4] = [
             Do("Open Microsoft’s *App registrations* page and sign in."),
             Open,
             Do("Select *New registration* and enter this name:"),
-            Copy("Vault Tasks"),
+            Copy("Checkmarkdown"),
             Do("Under *Supported account types*, choose *Any Entra ID Tenant + Personal Microsoft accounts*."),
             Do("Select *Register*. Keep that page open for the next steps."),
             Hint(
@@ -111,7 +111,7 @@ impl Outlook {
             return;
         }
         let Some(step) = self.setup.step else {
-            ui.label("Connecting takes a one-time registration with Microsoft. Vault Tasks walks you through it in four steps.");
+            ui.label("Connecting takes a one-time registration with Microsoft. Checkmarkdown walks you through it in four steps.");
             ui.add_space(4.);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Set up Outlook…").clicked() {

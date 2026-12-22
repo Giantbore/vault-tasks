@@ -213,7 +213,7 @@ fn run(script: &str, args: &[&str], limit: Duration) -> Result<String, String> {
 /// Turns osascript's error text into advice. Never shows Mail's raw text.
 fn explain(stderr: &str) -> String {
     if stderr.contains("(-1743)") {
-        "Vault Tasks isn't allowed to control Mail. Turn it on in System Settings → Privacy & Security → Automation → Vault Tasks → Mail.".into()
+        "Checkmarkdown isn't allowed to control Mail. Turn it on in System Settings → Privacy & Security → Automation → Checkmarkdown → Mail.".into()
     } else if stderr.contains("(-600)") || stderr.contains("(-609)") {
         NOT_RUNNING.into()
     } else if stderr.contains("(-1712)") {
@@ -231,7 +231,7 @@ fn parse(out: &str, today: NaiveDate) -> Result<Answer, String> {
     match records.next() {
         Some("NOT_RUNNING") => return Ok(Answer::NotRunning),
         Some("OK") => {}
-        _ => return Err("Mail sent an answer Vault Tasks didn't understand.".into()),
+        _ => return Err("Mail sent an answer Checkmarkdown didn't understand.".into()),
     }
     let mut rows: Vec<Flag> = Vec::new();
     for rec in records {
@@ -541,7 +541,7 @@ impl AppleMail {
             "Show messages you flag in the Mail app, from any account set up in Mail, including work accounts. Checking one off clears its flag in Mail.",
         );
         ui.label(
-            RichText::new("macOS asks once to let Vault Tasks control Mail. Subjects and senders are kept on this Mac, never in your folders, and are removed when you turn this off. You can check messages off while Mail is closed.")
+            RichText::new("macOS asks once to let Checkmarkdown control Mail. Subjects and senders are kept on this Mac, never in your folders, and are removed when you turn this off. You can check messages off while Mail is closed.")
                 .size(12.5)
                 .color(subtle()),
         );

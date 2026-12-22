@@ -56,13 +56,13 @@ impl MenuBar {
 
         let sep = PredefinedMenuItem::separator;
         let app_menu = Submenu::with_items(
-            "Vault Tasks",
+            "Checkmarkdown",
             true,
             &[
                 &PredefinedMenuItem::about(
                     None,
                     Some(AboutMetadata {
-                        name: Some("Vault Tasks".into()),
+                        name: Some("Checkmarkdown".into()),
                         version: Some(env!("CARGO_PKG_VERSION").into()),
                         comments: Some(if crate::outlook::ENABLED { "Local Markdown tasks with optional iCloud Drive and Outlook flags." } else { "Local Markdown tasks with optional iCloud Drive." }.into()),
                         ..Default::default()

@@ -3,13 +3,13 @@ title: README
 date created: 2026-11-09T18:44
 date modified: 2026-11-10T11:09
 ---
-# Vault Tasks
+# Checkmarkdown
 
-A native macOS task list for local Markdown files, and optional Obsidian vaults. Start with **On My Mac** and add other folders when you want them. No Vault Tasks account is needed.
+A native macOS task list for local Markdown files, and optional Obsidian vaults. Start with **On My Mac** and add other folders when you want them. No Checkmarkdown account is needed.
 
 > **0.4.0 development preview.** See the [Mac preview guide](docs/mac-preview.md) for testing, storage, backups and Microsoft setup. Multi-device iCloud editing is experimental. Use disposable files until live sync and sign-in checks pass. The [product roadmap](docs/product-roadmap.md) describes the planned release.
 
-![Vault Tasks](docs/screenshot.png)
+![Checkmarkdown](docs/screenshot.png)
 
 ## Features
 
@@ -52,31 +52,33 @@ A native macOS task list for local Markdown files, and optional Obsidian vaults.
 - Notes and list membership are saved in `.vault-tasks.json` at each folder’s root. Keep this hidden file alongside your Markdown. The first time a task gets notes, a list or a new position from dragging (in the list or the Kanban view), the app adds an Obsidian block ID (`^vt-abc123`) to the end of its line so it can find the task again after edits.
 
 ## Install
-Vault Tasks is free and runs on any Mac with macOS 11 or later, Apple Silicon or Intel. Obsidian is optional.
+Checkmarkdown is free and runs on any Mac with macOS 11 or later, Apple Silicon or Intel. Obsidian is optional.
 
 1. Go to the [latest release](https://github.com/Giantbore/vault-tasks/releases/latest). Under **Assets**, click the file ending in `.dmg` to download it.
-2. Open the downloaded file and drag **Vault Tasks** onto the **Applications** folder.
-3. Open **Vault Tasks** from Applications. The first time, macOS blocks it. Follow the steps below to allow it.
+2. Open the downloaded file and drag **Checkmarkdown** onto the **Applications** folder.
+3. Open **Checkmarkdown** from Applications. The first time, macOS blocks it. Follow the steps below to allow it.
 
 ### Open It the First Time
-macOS shows a warning because Vault Tasks is a free project without a paid Apple Developer signature. Only continue if you downloaded it from this page.
+macOS shows a warning because Checkmarkdown is a free project without a paid Apple Developer signature. Only continue if you downloaded it from this page.
 
 **macOS 15 or later**
-1. Open Vault Tasks. When the warning appears, click **Done**.
+1. Open Checkmarkdown. When the warning appears, click **Done**.
 2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
-3. Next to the message about Vault Tasks, click **Open Anyway**, then confirm with your password or Touch ID.
+3. Next to the message about Checkmarkdown, click **Open Anyway**, then confirm with your password or Touch ID.
 
 **macOS 14 or earlier**
-1. In Applications, right-click **Vault Tasks** and choose **Open**.
+1. In Applications, right-click **Checkmarkdown** and choose **Open**.
 2. Click **Open** again.
 
 After that, it opens like any other app. If you'd rather skip the warning, you can [build it yourself](#build-from-source).
 
 ### Update
-Quit Vault Tasks, download the newest `.dmg` and drag the app to Applications again. Choose **Replace** when asked. Your tasks and settings stay where they are. macOS may ask you to allow the new version once.
+Quit Checkmarkdown, download the newest `.dmg` and drag the app to Applications again. Choose **Replace** when asked. Your tasks and settings stay where they are. macOS may ask you to allow the new version once.
+
+**Coming from Vault Tasks?** Checkmarkdown is the new name for the same app. Quit Vault Tasks, install Checkmarkdown, then drag the old app to the Trash. Your tasks, notes and settings carry over. Some files keep the old name, such as `Vault Tasks.md` and `.vault-tasks.json`, so nothing gets lost.
 
 ### Uninstall
-Quit Vault Tasks and drag it from Applications to the Trash. Your Markdown files stay in their folders. Tasks kept in **On My Mac** are stored in `~/Library/Application Support/vault-tasks`, so keep that folder if you want them.
+Quit Checkmarkdown and drag it from Applications to the Trash. Your Markdown files stay in their folders. Tasks kept in **On My Mac** are stored in `~/Library/Application Support/vault-tasks`, so keep that folder if you want them.
 
 ### Build from Source
 You only need this if you want to change the code or build the app yourself. Run each command in the Terminal app. It's fine if you haven't used Rust before.
@@ -191,7 +193,7 @@ GitHub Actions builds, lints and tests every push.
 To make the same file on your Mac, run `./bundle.sh --universal --dmg`. It's saved in `target/`.
 
 ## About
-Vault Tasks was built with [Claude Code](https://claude.com/claude-code). It's a personal project that I maintain in my spare time, so issues and pull requests are welcome, but replies may be slow.
+Checkmarkdown was built with [Claude Code](https://claude.com/claude-code). It's a personal project that I maintain in my spare time, so issues and pull requests are welcome, but replies may be slow.
 
 Built with [egui](https://github.com/emilk/egui). The bundled fonts, Manrope and Source Serif 4, are under the SIL Open Font License (see `assets/fonts/README.md`).
 

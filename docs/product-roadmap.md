@@ -3,7 +3,7 @@ title: product-roadmap
 date created: 2026-12-19T12:10
 date modified: 2026-12-20T15:10
 ---
-# Vault Tasks · Mac Launch Plan
+# Checkmarkdown · Mac Launch Plan
 
 **Proposed scope · December 19, 2026 · Starting from the local v0.3.0 build**
 
@@ -11,7 +11,7 @@ date modified: 2026-12-20T15:10
 
 A Mac task list for people whose work is split between notes and flagged Outlook messages. Start typing immediately. Keep your tasks in readable Markdown. Bring an existing Obsidian vault if you have one.
 
-**First sale** — Aim for a $4.99 one-time Mac App Store purchase. Give buyers the convenience of a trusted installation, updates, recovery and support. Keep core features usable offline with no Vault Tasks account, subscription, ad network or task server. Treat iCloud Drive and Microsoft as separate choices.
+**First sale** — Aim for a $4.99 one-time Mac App Store purchase. Give buyers the convenience of a trusted installation, updates, recovery and support. Keep core features usable offline with no Checkmarkdown account, subscription, ad network or task server. Treat iCloud Drive and Microsoft as separate choices.
 
 **The demo** — Press Control-Option-Space during a meeting and type "Send the proposal tomorrow." Flag a related message in Outlook. After the next refresh, both appear in All alongside a checklist from a linked note. Open the original email in Outlook on the web. Disconnect Microsoft and the typed task and checklist remain.
 
@@ -84,7 +84,7 @@ For app-managed storage, keep a rolling set of local snapshots and take one befo
 
 ## Optional iCloud Drive
 
-Start with a user-selected folder in Finder or Files. This preserves editable files and avoids maintaining a second database. A dedicated iCloud container or CloudKit can wait. Apple handles file transfer. Vault Tasks still owns safe edits and recovery.
+Start with a user-selected folder in Finder or Files. This preserves editable files and avoids maintaining a second database. A dedicated iCloud container or CloudKit can wait. Apple handles file transfer. Checkmarkdown still owns safe edits and recovery.
 
 1. For an existing local list, preview the destination, back up, copy, verify by reopening, then switch the active folder. Keep the original outside the active scan. Offer the same path back to local storage. Never merge into a nonempty folder silently.
 2. Coordinate file access with Apple's file APIs, check for conflicting versions and handle files awaiting download. Validate the hidden metadata file on each device. Show **Waiting for download**, **Reconnect folder** or **Review changes** when appropriate. A local save does not prove another device received it.
