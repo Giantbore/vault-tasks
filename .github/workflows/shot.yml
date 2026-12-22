@@ -2,6 +2,8 @@ name: Screenshot (temporary)
 on:
   push:
     branches: [claude/tmp-screenshot]
+permissions:
+  contents: write
 jobs:
   shot:
     runs-on: macos-15-intel
@@ -49,6 +51,7 @@ jobs:
           screencapture -x shots/full.png || true
           [[ -n "$ID" ]] && screencapture -x -l "$ID" shots/window.png || true
           cat "$D/log.txt"; cat "$D/home/Library/Application Support/vault-tasks/config.json"; ls -la shots
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: shots, path: shots }
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f shots && git commit -m "Temporary: screenshot" && git push
