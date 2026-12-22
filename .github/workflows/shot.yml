@@ -1,0 +1,54 @@
+name: Screenshot (temporary)
+on:
+  push:
+    branches: [claude/tmp-screenshot]
+jobs:
+  shot:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: ./bundle.sh
+      - name: Sample tasks
+        run: |
+          D=$RUNNER_TEMP/demo; mkdir -p "$D/home/Library/Application Support/vault-tasks" "$D/Work" "$D/Personal"
+          t=$(date +%F); t1=$(date -v+1d +%F); t3=$(date -v+3d +%F); t9=$(date -v+9d +%F); t12=$(date -v+12d +%F)
+          cat > "$D/Work/Team Meeting.md" <<X
+          - [ ] Send meeting notes to the team 📅 $t ⏳ $t
+          - [ ] Book a room for the workshop 📅 $t1
+          X
+          cat > "$D/Work/Website Refresh.md" <<X
+          - [ ] Review the homepage draft 📅 $t ⏳ $t
+          - [ ] Choose photos for the about page 📅 $t3
+          - [ ] Plan the launch announcement 📅 $t9
+          - [x] Collect feedback ✅ $t
+          X
+          cat > "$D/Personal/Home.md" <<X
+          - [ ] Water the plants 📅 $t
+          - [ ] Pick up library books 📅 $t1
+          - [ ] Renew passport 📅 $t12
+          - [x] Fix the squeaky door ✅ $t
+          X
+          sed -i '' 's/^ *- \[/- [/' "$D"/*/*.md
+          printf '{"vaults":["%s","%s"],"appearance":"Light","lists":["Errands","Reading"]}' "$D/Work" "$D/Personal" > "$D/home/Library/Application Support/vault-tasks/config.json"
+      - name: Capture
+        run: |
+          D=$RUNNER_TEMP/demo
+          HOME="$D/home" "target/bundle.noindex/Checkmarkdown.app/Contents/MacOS/vault-tasks" > "$D/log.txt" 2>&1 &
+          sleep 15
+          cat > "$D/win.swift" <<'X'
+          import CoreGraphics
+          let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+          for w in l where (w["kCGWindowLayer"] as? Int) == 0 {
+            let b = w["kCGWindowBounds"] as! [String: Any]
+            if let o = w["kCGWindowOwnerName"] as? String, o.lowercased().contains("vault-tasks") || o.contains("Checkmarkdown"), (b["Height"] as! Double) > 300 { print(w["kCGWindowNumber"] as! Int) }
+          }
+          X
+          ID=$(swift "$D/win.swift" | head -1); echo "window: $ID"
+          mkdir -p shots
+          screencapture -x shots/full.png || true
+          [[ -n "$ID" ]] && screencapture -x -l "$ID" shots/window.png || true
+          cat "$D/log.txt"; cat "$D/home/Library/Application Support/vault-tasks/config.json"; ls -la shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: shots }
