@@ -224,3 +224,17 @@ int vt_cloud_read(const char *path, void **out, size_t *length) {
         return result;
     }
 }
+
+// Plays a built-in sound. Each one is decoded once and kept, so it starts at once.
+// Called on the main thread; NSSound plays in the background.
+void vt_play_sound(int slot, const uint8_t *bytes, size_t len) {
+    static NSSound *sounds[4];
+    if (slot < 0 || slot >= 4) return;
+    @autoreleasepool {
+        if (!sounds[slot]) sounds[slot] = [[NSSound alloc] initWithData:[NSData dataWithBytes:bytes length:len]];
+        NSSound *s = sounds[slot];
+        if (!s) return;
+        [s stop];  // start again if it is still playing
+        [s play];
+    }
+}

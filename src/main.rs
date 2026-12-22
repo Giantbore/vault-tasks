@@ -1,4 +1,7 @@
 mod outlook;
+mod apple_mail;
+mod board;
+mod cal_view;
 mod folders;
 mod backup;
 mod storage;
@@ -64,34 +67,24 @@ enum Sound {
 }
 
 impl Sound {
-    fn file(self) -> (&'static str, &'static [u8]) {
+    fn bytes(self) -> &'static [u8] {
         match self {
-            Sound::Bell => ("Bell.mp3", include_bytes!("../assets/sounds/Bell.mp3")),
-            Sound::Ding => ("Ding.mp3", include_bytes!("../assets/sounds/Ding.mp3")),
+            Sound::Bell => include_bytes!("../assets/sounds/Bell.mp3"),
+            Sound::Ding => include_bytes!("../assets/sounds/Ding.mp3"),
         }
     }
 }
 
-/// Plays a built-in sound. `afplay` needs a file, so each sound is copied once from the
-/// app itself into its cache folder (and again if the app's copy changes).
+unsafe extern "C" {
+    fn vt_play_sound(slot: i32, bytes: *const u8, len: usize);
+}
+
+/// Plays a built-in sound. macOS keeps each one loaded after its first use, so it starts
+/// right away. Call it from the UI (main) thread.
 fn play(sound: Sound) {
-    let (name, bytes) = sound.file();
-    // Runs on a background thread so the UI never waits on the disk or the player.
-    std::thread::spawn(move || {
-        let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("vault-tasks");
-        let path = dir.join(name);
-        if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(bytes.len() as u64) {
-            // Write to a temporary name first so a sound playing at the same time never reads half a file.
-            let tmp = dir.join(format!("{name}.tmp"));
-            let ok = std::fs::create_dir_all(&dir).is_ok()
-                && std::fs::write(&tmp, bytes).is_ok()
-                && std::fs::rename(&tmp, &path).is_ok();
-            if !ok {
-                return;
-            }
-        }
-        let _ = std::process::Command::new("afplay").arg(path).status();
-    });
+    let bytes = sound.bytes();
+    // SAFETY: `bytes` is part of the app and lives for its whole run.
+    unsafe { vt_play_sound(sound as i32, bytes.as_ptr(), bytes.len()) }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -111,8 +104,18 @@ struct Config {
     font: BodyFont,
     /// Index into fonts::SIZES
     text_size: usize,
+    /// New installs start with Today. A saved settings file without this keeps None.
+    #[serde(default)]
     default_due: DefaultDue,
     default_due_days: u32,
+    /// List, Calendar or Kanban for each sidebar filter that offers it (see board::mode_key). List when absent.
+    view_modes: std::collections::BTreeMap<String, board::ViewMode>,
+    /// How many days of completed tasks the Kanban Done column shows, counting today.
+    board_done_days: u32,
+    /// Whether the calendar shows a week or a month.
+    calendar_span: cal_view::Span,
+    /// Show flagged messages from the Mail app. Off until turned on in Settings.
+    apple_mail: bool,
     /// Play the built-in sounds: a bell on completing a task, a ding on starring one.
     sounds: bool,
     /// The vault last used for new tasks in each view ("All", "Starred", "list:<name>").
@@ -140,9 +143,13 @@ impl Default for Config {
             excluded: Vec::new(),
             font: BodyFont::default(),
             text_size: fonts::DEFAULT_SIZE,
-            default_due: DefaultDue::None,
+            default_due: DefaultDue::Today,
             default_due_days: 3,
             sounds: true,
+            apple_mail: false,
+            view_modes: Default::default(),
+            calendar_span: Default::default(),
+            board_done_days: 7,
             vault_for: Default::default(),
             appearance: Appearance::System,
             lists: Vec::new(),
@@ -167,6 +174,7 @@ impl Config {
 #[derive(Clone, PartialEq)]
 enum View {
     Outlook,
+    Mail,
     All,
     Today,
     Completed,
@@ -207,6 +215,8 @@ impl Range {
 enum Action {
     Complete(Task),
     Reopen(Task),
+    /// Set the checkbox to in progress (`[/]`) or open (`[ ]`), reopening it if done.
+    Progress(Task, bool),
     Star(Task, bool),
     SetDue(Task, Option<NaiveDate>),
     Open(Task),
@@ -219,6 +229,8 @@ enum Action {
     AskDelete(Vec<Task>),
     /// New order for the tasks of one group, top to bottom (from dragging a task).
     Reorder(Vec<Task>),
+    /// Put a card at position `at` of a Kanban column, whose cards will then be `order`.
+    Place { column: board::Column, order: Vec<Task>, at: usize },
 }
 
 /// A change that can be applied to many tasks at once.
@@ -319,6 +331,7 @@ const DATE_FLASH: f32 = 0.9;
 
 struct App {
     outlook: outlook::Outlook,
+    mail: apple_mail::AppleMail,
     cfg: Config,
     tasks: Vec<Task>,
     scanner: scanner::Scanner,
@@ -357,6 +370,12 @@ struct App {
     order: Vec<TaskKey>,
     /// Where each task row was drawn last frame, so a click on the row's empty space can be caught.
     row_rects: HashMap<TaskKey, egui::Rect>,
+    /// Kanban cards, where they were last drawn.
+    board_rects: HashMap<TaskKey, egui::Rect>,
+    /// The Kanban card being dragged or sliding into place.
+    board_float: Option<board::Float>,
+    /// The date shown in the calendar, and its open popovers.
+    cal: cal_view::State,
     /// Scroll the cursor row into view on the next frame (after an arrow key).
     scroll_to_cursor: bool,
     hotkey: Option<capture::Hotkey>,
@@ -412,6 +431,7 @@ impl App {
         let cfg_shortcut = cfg.capture_shortcut.clone();
         let mut app = App {
             outlook: outlook::Outlook::load(),
+            mail: Default::default(),
             view: if cfg.vaults.is_empty() { View::Settings } else { View::All },
             cfg,
             tasks: Vec::new(),
@@ -441,6 +461,9 @@ impl App {
             cursor: None,
             order: Vec::new(),
             row_rects: HashMap::new(),
+            board_rects: HashMap::new(),
+            board_float: None,
+            cal: Default::default(),
             scroll_to_cursor: false,
             hotkey: None,
             capture: None,
@@ -467,7 +490,7 @@ impl App {
             match cmd {
                 Cmd::Settings => self.view = View::Settings,
                 Cmd::NewTask => {
-                    if matches!(self.view,View::Settings|View::Outlook) {
+                    if matches!(self.view,View::Settings|View::Outlook|View::Mail) {
                         self.view = View::All;
                     }
                     self.focus_new = true;
@@ -523,15 +546,19 @@ impl App {
         }
         self.tasks
             .iter()
-            .filter(|t| !t.completed && self.base_filter(t, today))
-            .filter(|t| match view {
-                View::All | View::Settings | View::Completed => true,
-                View::Today => t.starred(today),
-                View::Vault(v) => &t.vault_root == v,
-                View::Outlook => false,
-                View::List(l) => self.meta.in_list(t, l),
-            })
+            .filter(|t| !t.completed && self.base_filter(t, today) && self.in_view(t, view, today))
             .collect()
+    }
+
+    /// Whether a task belongs to a sidebar filter, ignoring search and completion.
+    fn in_view(&self, t: &Task, view: &View, today: NaiveDate) -> bool {
+        match view {
+            View::All | View::Settings | View::Completed => true,
+            View::Today => t.starred(today),
+            View::Vault(v) => &t.vault_root == v,
+            View::Outlook | View::Mail => false,
+            View::List(l) => self.meta.in_list(t, l),
+        }
     }
 
     /// Completed tasks with a done date in the range, newest first.
@@ -552,10 +579,21 @@ impl App {
         v
     }
 
+    /// Mail messages checked off in the range.
+    fn completed_mail(&self, range: Range, today: NaiveDate) -> Vec<Task> {
+        let since = range.since(today);
+        self.mail.tasks(&self.search).into_iter().filter(|t| t.done.is_some_and(|d| d >= since)).collect()
+    }
+
     fn undo_last(&mut self) {
         let Some(last) = self.last_completed.take() else { return };
         let mut missing = 0;
+        let mail = self.mail.tasks("");
         for (file, line, description) in &last.items {
+            if let Some(t) = mail.iter().find(|t| &t.file == file) {
+                self.mail.set(t, None, false);
+                continue;
+            }
             let found = self
                 .tasks
                 .iter()
@@ -573,6 +611,29 @@ impl App {
 
     fn run(&mut self, action: Action) {
         let today = Local::now().date_naive();
+        // Sounds play as you click, before saving. A save to an iCloud folder can take a moment.
+        if matches!(action, Action::Star(_, true)) {
+            self.chime(Sound::Ding);
+        }
+        let mail = match &action {
+            Action::Complete(t) | Action::Reopen(t) | Action::Progress(t, _) | Action::Open(t) if apple_mail::is_mail(t) => Some(t),
+            _ => None,
+        };
+        if let Some(t) = mail {
+            self.error = None;
+            match &action {
+                Action::Complete(_) => {
+                    self.chime(Sound::Bell);
+                    self.mail.set(t, Some(today), false);
+                    self.last_completed =
+                        Some(LastCompleted { items: vec![(t.file.clone(), t.line, t.description.clone())], at: Instant::now() });
+                }
+                Action::Progress(_, on) => self.mail.set(t, None, *on),
+                Action::Open(_) => self.error = self.mail.open(t).err(),
+                _ => self.mail.set(t, None, false),
+            }
+            return;
+        }
         let result = match &action {
             Action::Complete(t) => {
                 // One task is a bulk edit of one: same chime, undo and error handling.
@@ -594,8 +655,11 @@ impl App {
                 }
                 let id = tasks::ensure_block_id(t)?;
                 self.meta.update(&t.vault_root, &id, |m| m.rank = rank)
-            }),
+            })
+            .and_then(|()| self.board_follows_list(items)),
+            Action::Place { column, order, at } => self.place_card(*column, order, *at),
             Action::Reopen(t) => tasks::uncomplete_task(t),
+            Action::Progress(t, on) => tasks::set_progress(t, *on),
             Action::Star(t, on) => tasks::set_scheduled(t, on.then_some(today)),
             Action::SetDue(t, d) => tasks::set_due(t, *d),
             Action::Open(t) => open_source(t),
@@ -624,9 +688,6 @@ impl App {
         match result {
             Ok(()) => {
                 self.error = None;
-                if matches!(action, Action::Star(_, true)) {
-                    self.chime(Sound::Ding);
-                }
                 if !matches!(action, Action::Open(_)) {
                     self.rescan();
                 }
@@ -671,6 +732,10 @@ impl App {
             // shift the line numbers of the others still to go.
             items.sort_by(|a, b| (&a.file, std::cmp::Reverse(a.line)).cmp(&(&b.file, std::cmp::Reverse(b.line))));
         }
+        // Recurring tasks open in Obsidian instead, so they don't ring.
+        if matches!(op, BulkOp::Complete) && items.iter().any(|t| t.recurrence.is_none()) {
+            self.chime(Sound::Bell);
+        }
         for t in items.iter().copied() {
             let result = match &op {
                 BulkOp::Due(d) => tasks::set_due(t, *d),
@@ -706,8 +771,13 @@ impl App {
                 failed.push(format!("\"{}\" ({e})", t.description));
             }
         }
+        // Show finished tasks as done right away instead of after the next scan.
+        for (file, line, _) in &completed {
+            if let Some(t) = items.iter().find(|t| &t.file == file && t.line == *line).and_then(|t| tasks::reread(t)) {
+                self.show_edited(t);
+            }
+        }
         if !completed.is_empty() {
-            self.chime(Sound::Bell);
             self.last_completed = Some(LastCompleted { items: completed, at: Instant::now() });
         }
         self.error = match failed.len() {
@@ -761,7 +831,8 @@ impl App {
     fn list_keys(&mut self, ctx: &egui::Context, today: NaiveDate) -> Option<Action> {
         if ctx.egui_wants_keyboard_input()
             || self.confirm_delete.is_some()
-            || matches!(self.view, View::Settings | View::Completed | View::Outlook)
+            || matches!(self.view, View::Settings | View::Completed | View::Outlook | View::Mail)
+            || self.view_mode() != board::ViewMode::List
         {
             return None;
         }
@@ -1157,7 +1228,7 @@ impl App {
         ui.add_space(14.0);
 
         let all = self.tasks_for(&View::All, today);
-        let all_count = all.len() + self.outlook.count(&self.search);
+        let all_count = all.len() + self.outlook.count(&self.search) + self.mail.count(&self.search);
         let overdue = all.iter().filter(|t| t.due.is_some_and(|d| d < today)).count();
         let today_list = self.tasks_for(&View::Today, today);
         let today_count = today_list.len();
@@ -1173,7 +1244,10 @@ impl App {
         if self.outlook.connected() && side_item(ui, Glyph::Text("⚑", blue()), "Outlook", self.outlook.count(&self.search), 0, self.view == View::Outlook).clicked(){
             self.view = View::Outlook;
         }
-        let done_today = self.completed_in(Range::Today, today).len();
+        if self.cfg.apple_mail && side_item(ui, Glyph::Text("⚑", amber()), "Mail", self.mail.count(&self.search), 0, self.view == View::Mail).clicked() {
+            self.view = View::Mail;
+        }
+        let done_today = self.completed_in(Range::Today, today).len() + self.completed_mail(Range::Today, today).len();
         if side_item(ui, Glyph::Done, "Completed", done_today, 0, self.view == View::Completed)
             .on_hover_text("Completed today")
             .clicked()
@@ -1358,6 +1432,7 @@ impl App {
     fn header(&mut self, ui: &mut egui::Ui, today: NaiveDate) {
         let (icon, title, sub) = match &self.view {
             View::Outlook => (Glyph::Text("⚑",blue()), "Outlook".to_string(), None),
+            View::Mail => (Glyph::Text("⚑",amber()), "Mail".to_string(), Some("Flagged messages".to_string())),
             View::All => (Glyph::Logo, "All Tasks".to_string(), None),
             View::Today => (Glyph::Text("★", star()), "Starred".to_string(), Some(today.format("%A, %B %-d").to_string())),
             View::Completed => (Glyph::Done, "Completed".to_string(), None),
@@ -1370,6 +1445,7 @@ impl App {
             let (rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
             paint_glyph(ui.painter(), rect.center() + vec2(0.0, 3.0), 24.0, icon);
             ui.label(RichText::new(title).size(28.0).family(fonts::heading()).color(text()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.mode_switcher(ui));
         });
         if let Some(s) = sub {
             ui.label(RichText::new(s).size(13.0).color(subtle()));
@@ -1516,7 +1592,7 @@ impl App {
         let visible: Vec<&Task> = visible.iter().collect();
         let mut action = None;
 
-        let has_flags = view == View::All && self.outlook.count(&self.search)>0;
+        let has_flags = view == View::All && self.outlook.count(&self.search) + self.mail.count(&self.search) > 0;
         if !has_flags && visible.is_empty() && self.scanner.incomplete(&self.cfg.vaults) {
             return None;
         }
@@ -1590,7 +1666,10 @@ impl App {
             click: &mut click,
         };
         list_scroll(ui, |ui| {
-            if view == View::All { self.outlook.show(ui, &self.search, false); }
+            if view == View::All {
+                self.outlook.show(ui, &self.search, false);
+                action = self.mail.show(ui, &self.search, false);
+            }
             for (name, color, items) in &groups {
                 if !name.is_empty() {
                     ui.add_space(10.0);
@@ -1636,7 +1715,11 @@ impl App {
     }
 
     fn completed_list(&mut self, ui: &mut egui::Ui, today: NaiveDate) -> Option<Action> {
-        let visible = self.completed_in(self.range, today);
+        let mail = self.completed_mail(self.range, today);
+        let mut visible = self.completed_in(self.range, today);
+        visible.extend(&mail);
+        // Stable, so each day keeps its order with mail last.
+        visible.sort_by_key(|t| std::cmp::Reverse(t.done));
         if visible.is_empty() && self.scanner.incomplete(&self.cfg.vaults) {
             return None;
         }
@@ -1685,6 +1768,13 @@ impl App {
         let mut changed = false;
         list_scroll(ui, |ui| {
             if let Err(e) = self.folder_settings(ui) { self.error = Some(e); }
+            ui.add_space(20.0);
+            if self.mail.settings(ui, &mut self.cfg.apple_mail) {
+                changed = true;
+                if !self.cfg.apple_mail && self.view == View::Mail {
+                    self.view = View::All;
+                }
+            }
             ui.add_space(20.0);
             if outlook::ENABLED {
                 self.outlook.settings(ui);
@@ -2218,9 +2308,7 @@ fn task_row(ui: &mut egui::Ui, t: &Task, today: NaiveDate, show_file: bool, r: &
                 if t.priority != Priority::Normal {
                     job.append(&format!("{} ", t.priority.icon()), 0.0, text_format(12.0, text(), false));
                 }
-                let mut fmt = text_format(14.5, text(), false);
-                fmt.italics = t.in_progress;
-                job.append(&t.description, 0.0, fmt);
+                job.append(&t.description, 0.0, text_format(14.5, text(), false));
                 let resp = ui
                     .add(egui::Label::new(job).sense(Sense::click_and_drag()).wrap())
                     .on_hover_cursor(egui::CursorIcon::Text)
@@ -2250,10 +2338,13 @@ fn task_row(ui: &mut egui::Ui, t: &Task, today: NaiveDate, show_file: bool, r: &
             if let Some(rec) = &t.recurrence {
                 parts.push(format!("🔁 {rec}"));
             }
-            if !parts.is_empty() || !task_lists.is_empty() {
+            if t.in_progress || !parts.is_empty() || !task_lists.is_empty() {
                 let resp = ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let mut out = None;
+                    if t.in_progress {
+                        ui.label(RichText::new("In progress").size(11.5).color(blue()));
+                    }
                     if !parts.is_empty() {
                         let l = ui
                             .add(egui::Label::new(RichText::new(parts.join("  ·  ")).size(11.5).color(subtle())).sense(Sense::click()))
@@ -2393,16 +2484,20 @@ fn drag_payload(key: &TaskKey, selection: &HashSet<TaskKey>) -> DraggedTasks {
 }
 
 /// While tasks are being dragged, a small label follows the pointer.
-fn drag_label(ctx: &egui::Context) {
+/// The Kanban board shows the card itself instead.
+fn drag_label(ctx: &egui::Context, mode: board::ViewMode) {
+    if mode == board::ViewMode::Kanban {
+        return;
+    }
     let Some(dragged) = egui::DragAndDrop::payload::<DraggedTasks>(ctx) else { return };
     let Some(pos) = ctx.pointer_latest_pos() else { return };
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     let n = dragged.0.len();
-    let text = if n == 1 {
-        "1 task: drop on a list, or between tasks to reorder".to_string()
-    } else {
-        format!("{n} tasks: drop on a list, or between tasks to reorder")
+    let hint = match mode {
+        board::ViewMode::Calendar => "drop on a day or a list",
+        _ => "drop on a list, or between tasks to reorder",
     };
+    let text = format!("{n} {}: {hint}", if n == 1 { "task" } else { "tasks" });
     egui::Area::new(egui::Id::unique("drag_label"))
         .order(egui::Order::Tooltip)
         .fixed_pos(pos + vec2(14.0, 10.0))
@@ -2793,18 +2888,36 @@ fn completed_row(ui: &mut egui::Ui, t: &Task) -> Option<Action> {
             let resp = ui
                 .add(egui::Label::new(title).sense(Sense::click()).wrap())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("Open source note\n{} / {} (line {})", t.vault, t.rel_path(), t.line + 1));
+                .on_hover_text(if apple_mail::is_mail(t) {
+                    "Open in Mail".to_string()
+                } else {
+                    format!("Open source note\n{} / {} (line {})", t.vault, t.rel_path(), t.line + 1)
+                });
             if resp.clicked() {
                 action = Some(Action::Open(t.clone()));
             }
             let file = t.file.file_stem().unwrap_or_default().to_string_lossy();
-            ui.label(RichText::new(format!("{} · {}", t.vault, file)).size(11.5).color(subtle()));
+            let source = if apple_mail::is_mail(t) { t.raw_line.clone() } else { format!("{} · {}", t.vault, file) };
+            ui.label(RichText::new(source).size(11.5).color(subtle()));
         });
     });
     action
 }
 
 fn date_chip(ui: &mut egui::Ui, d: NaiveDate, today: NaiveDate) -> egui::Response {
+    let (text, fg, bg) = due_style(d, today);
+    // Painted manually so the chip keeps its own height inside the row.
+    let galley = ui.painter().layout_no_wrap(text, FontId::proportional(11.5), fg);
+    let size = galley.size() + vec2(12.0, 4.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let bg = if resp.hovered() { bg.gamma_multiply(0.85) } else { bg };
+    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Change due date")
+}
+
+/// A due date's label and chip colors: Today, Tomorrow, a weekday or a date; red when overdue.
+fn due_style(d: NaiveDate, today: NaiveDate) -> (String, Color32, Color32) {
     let days = (d - today).num_days();
     let text = match days {
         0 => "Today".to_string(),
@@ -2821,14 +2934,7 @@ fn date_chip(ui: &mut egui::Ui, d: NaiveDate, today: NaiveDate) -> egui::Respons
     } else {
         chip_later()
     };
-    // Painted manually so the chip keeps its own height inside the row.
-    let galley = ui.painter().layout_no_wrap(text, FontId::proportional(11.5), fg);
-    let size = galley.size() + vec2(12.0, 4.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let bg = if resp.hovered() { bg.gamma_multiply(0.85) } else { bg };
-    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Change due date")
+    (text, fg, bg)
 }
 
 // Due date menu layout: the calendar is 7 cells wide and everything else matches it.
@@ -3074,6 +3180,7 @@ impl App {
             self.hotkey = Some(capture::Hotkey::new(&ctx,&self.cfg.capture_shortcut));
         }
         self.outlook.poll(&ctx);
+        self.mail.poll(&ctx, self.cfg.apple_mail);
         self.backups(&ctx);
         self.handle_menu(&ctx);
         self.capture_window(&ctx);
@@ -3087,6 +3194,8 @@ impl App {
             self.selection.clear();
             self.cursor = None;
             self.anchor = None;
+            self.cal.close();
+            self.board_float = None;
             self.shown_view = self.view.clone();
             self.recall_vault();
         }
@@ -3100,6 +3209,7 @@ impl App {
         let today = Local::now().date_naive();
         // Keys are read before drawing so a shortcut (e.g. Esc) can't also reach a widget.
         let mut action = self.list_keys(&ctx, today);
+        self.calendar_keys(&ctx, today);
         egui::CentralPanel::default()
             .frame(Frame::new().fill(main_bg()).inner_margin(Margin { left: 40, right: 40, top: 28, bottom: 0 }))
             .show(ui, |ui| {
@@ -3122,6 +3232,8 @@ impl App {
                 }
                 if self.view == View::Settings {
                     self.settings(ui);
+                } else if self.view == View::Mail {
+                    list_scroll(ui, |ui| action = self.mail.show(ui, &self.search, true));
                 } else if self.view == View::Outlook {
                     list_scroll(ui, |ui|self.outlook.show(ui,&self.search,true));
                 } else if self.view == View::Completed {
@@ -3142,7 +3254,13 @@ impl App {
                     } else {
                         self.action_bar(ui, today)
                     };
-                    action = self.task_list(ui, today).or(bar).or(action.take());
+                    action = match self.view_mode() {
+                        board::ViewMode::List => self.task_list(ui, today),
+                        board::ViewMode::Calendar => self.calendar_view(ui, today),
+                        board::ViewMode::Kanban => self.board(ui, today),
+                    }
+                    .or(bar)
+                    .or(action.take());
                 }
             });
 
@@ -3187,7 +3305,7 @@ impl App {
                     });
             }
         }
-        drag_label(ui.ctx());
+        drag_label(ui.ctx(), self.view_mode());
         if let Some(a) = self.delete_dialog(ui.ctx()) {
             action = Some(a);
         }
@@ -3225,9 +3343,11 @@ mod tests {
     fn default_due_dates() {
         let mut c = Config::default();
         let sat = d("2026-11-07");
+        assert_eq!(c.default_due_date(sat), Some(sat), "new users start with Today");
+        let old: Config = serde_json::from_str(r#"{"vaults":[]}"#).unwrap();
+        assert_eq!(old.default_due_date(sat), None, "existing settings keep no default");
+        c.default_due = DefaultDue::None;
         assert_eq!(c.default_due_date(sat), None);
-        c.default_due = DefaultDue::Today;
-        assert_eq!(c.default_due_date(sat), Some(sat));
         c.default_due = DefaultDue::DaysOut;
         c.default_due_days = 3;
         assert_eq!(c.default_due_date(sat), Some(d("2026-11-10")));

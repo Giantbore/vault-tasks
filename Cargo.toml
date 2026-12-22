@@ -13,7 +13,7 @@ outlook = []
 [dependencies]
 url = "2.5.8"
 base64 = "0.23.1"
-chrono = "0.4.45"
+chrono = { version = "0.4.45", features = ["serde"] }
 dirs = "7.0.0"
 eframe = "0.37.0"
 global-hotkey = "0.10.0"

@@ -1,5 +1,7 @@
 # Build output
-target/
+# target is a link to target.nosync, which iCloud Drive skips.
+/target
+/target.nosync/
 dist/
 
 # macOS

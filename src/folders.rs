@@ -31,7 +31,7 @@ impl Config {
     pub(super) fn local() -> PathBuf {
         Self::home().join("On My Mac")
     }
-    fn path() -> PathBuf {
+    pub(super) fn path() -> PathBuf {
         Self::home().join("config.json")
     }
     pub(super) fn load() -> Result<Self, String> {

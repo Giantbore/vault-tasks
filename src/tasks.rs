@@ -86,7 +86,7 @@ pub fn parse_line(line: &str) -> Option<(char, String)> {
     Some((status, body))
 }
 
-fn build_task(vault: &str, root: &Path, file: &Path, line_no: usize, line: &str) -> Option<Task> {
+pub(crate) fn build_task(vault: &str, root: &Path, file: &Path, line_no: usize, line: &str) -> Option<Task> {
     let (status, body) = parse_line(line)?;
     // Open = space, in progress = '/', completed = x/X. Others (cancelled '-', '>', etc.) are skipped.
     let completed = matches!(status, 'x' | 'X');
@@ -327,6 +327,15 @@ pub fn uncomplete_task(task: &Task) -> Result<(), String> {
     })
 }
 
+/// Sets the checkbox to in progress (`[/]`) or open (`[ ]`). A done task is reopened and loses its `✅` date.
+pub fn set_progress(task: &Task, on: bool) -> Result<(), String> {
+    rewrite_line(task, |line| {
+        let caps = TASK_RE.captures(line).ok_or("Line is no longer a task")?;
+        let body = DONE_RE.replace_all(&caps[4], "").trim_end().to_string();
+        Ok(format!("{}{}{}{}", &caps[1], if on { '/' } else { ' ' }, &caps[3], body))
+    })
+}
+
 static SCHED_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s*⏳\uFE0F?\s*\d{4}-\d{2}-\d{2}").unwrap());
 static DUE_RE: LazyLock<Regex> =
@@ -405,6 +414,25 @@ pub fn ensure_block_id(task: &Task) -> Result<String, String> {
     let id = new_block_id();
     rewrite_line(task, |line| Ok(format!("{} ^{id}", line.trim_end())))?;
     Ok(id)
+}
+
+/// The task with a block ID, adding one to its line if needed. Unlike `ensure_block_id`,
+/// the result matches the note, so it can be edited again before the next scan.
+pub fn with_block_id(task: &Task) -> Result<Task, String> {
+    let mut out = task.clone();
+    if out.block_id.is_none() {
+        let id = ensure_block_id(task)?;
+        out.raw_line = format!("{} ^{id}", task.raw_line.trim_end());
+        out.block_id = Some(id);
+    }
+    Ok(out)
+}
+
+/// The task as its note has it now, or None if that line no longer holds the same task.
+pub fn reread(task: &Task) -> Option<Task> {
+    let text = storage::read_text(&task.file).ok()?;
+    build_task(&task.vault, &task.vault_root, &task.file, task.line, text.lines().nth(task.line)?)
+        .filter(|t| t.description == task.description)
 }
 
 /// Sets or clears the Tasks plugin scheduled date (`⏳ YYYY-MM-DD`). Used for the Today list.
@@ -550,6 +578,22 @@ mod tests {
         assert!(build_task("V", Path::new("/v"), p, 0, "- [ ]").is_none());
         assert!(build_task("V", Path::new("/v"), p, 0, "- [ ] ").is_none());
         assert!(build_task("V", Path::new("/v"), p, 0, "\t- [ ] nested").is_some());
+    }
+
+    #[test]
+    fn marks_in_progress_and_back() {
+        let dir = std::env::temp_dir().join(format!("vt-progress-{}", new_block_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("n.md");
+        fs::write(&f, "# H\n\t- [x] Ship it 📅 2026-01-01 ✅ 2026-01-02 ^id1\n").unwrap();
+        let t = scan_vault(&dir, &[]).pop().unwrap();
+        set_progress(&t, true).unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "# H\n\t- [/] Ship it 📅 2026-01-01 ^id1\n");
+        let t = scan_vault(&dir, &[]).pop().unwrap();
+        assert!(t.in_progress && !t.completed);
+        set_progress(&t, false).unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "# H\n\t- [ ] Ship it 📅 2026-01-01 ^id1\n");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

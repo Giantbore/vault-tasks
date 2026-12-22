@@ -5,7 +5,7 @@
 #   --preview    build a separate preview with its own app data and bundle ID
 #   --sandbox    add development sandbox entitlements to the preview
 #   --outlook    include the unfinished Outlook flags feature
-#   --install    also install/update ~/Applications/Vault Tasks.app
+#   --install    also quit, update and reopen the installed app (in /Applications or ~/Applications)
 #   --universal  build one app that runs on Apple Silicon and Intel Macs
 #   --zip        also write target/Vault-Tasks-<version>-macOS.zip for sharing
 # The ".noindex" folder keeps Spotlight from listing build copies as extra apps.
@@ -59,8 +59,11 @@ else
   BIN=target/release/vault-tasks
 fi
 
-APP="target/bundle.noindex/$NAME.app"
-rm -rf "$APP"
+# Assemble and sign outside iCloud Drive. iCloud can tag a new folder with Finder
+# metadata at any moment, which makes codesign fail.
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/vault-tasks-bundle.XXXXXX")
+trap 'rm -rf "$STAGE"' EXIT
+APP="$STAGE/$NAME.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/vault-tasks"
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
@@ -79,12 +82,19 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Vault Tasks reads your flagged messages in Mail and clears a flag when you check the message off.</string>
 </dict>
 </plist>
 PLIST
+xattr -cr "$APP" 2>/dev/null || true
 codesign --force --sign - "${SIGN_ARGS[@]}" "$APP"
 codesign --verify --strict "$APP"
-echo "Built $APP ($VERSION)"
+# Keep a copy in the project for opening directly.
+OUT_APP="target/bundle.noindex/$NAME.app"
+mkdir -p target/bundle.noindex
+rm -rf "$OUT_APP"
+ditto "$APP" "$OUT_APP"
+echo "Built $OUT_APP ($VERSION)"
 
 if [[ $ZIP == 1 ]]; then
   OUT="target/${NAME// /-}-$VERSION-macOS.zip"
@@ -95,11 +105,27 @@ if [[ $ZIP == 1 ]]; then
 fi
 
 if [[ $INSTALL == 1 ]]; then
+  # Update the copy you already have, in /Applications or ~/Applications. New installs go to ~/Applications.
   DEST=~/Applications/"$NAME.app"
+  if [[ -d "/Applications/$NAME.app" && -w "/Applications/$NAME.app" ]]; then
+    DEST="/Applications/$NAME.app"
+  fi
+  running() { [[ $(osascript -e "application id \"$IDENTIFIER\" is running" 2>/dev/null) == true ]] }
+  if running; then
+    echo "Quitting $NAME…"
+    # A normal quit, so the app can finish saving.
+    osascript -e "tell application id \"$IDENTIFIER\" to quit" >/dev/null 2>&1 || true
+    for _ in {1..40}; do running || break; sleep 0.25; done
+    if running; then
+      echo "$NAME is still open. Quit it, then run this again. Nothing was installed."
+      exit 1
+    fi
+  fi
   mkdir -p "$DEST"
   # Update in place so macOS keeps treating it as the same app.
   rsync -a --delete "$APP/" "$DEST/"
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST"
   touch "$DEST"  # nudge Finder/Dock to reload the icon
   echo "Installed to $DEST"
+  open "$DEST"
 fi

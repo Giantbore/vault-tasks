@@ -22,6 +22,9 @@ pub struct TaskMeta {
     /// Position set by dragging the task within its group (lower is higher up).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<i64>,
+    /// Position set by dragging the card in a Kanban column (lower is higher up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_rank: Option<i64>,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -31,6 +34,7 @@ impl TaskMeta {
         self.notes.trim().is_empty()
             && self.lists.is_empty()
             && self.rank.is_none()
+            && self.board_rank.is_none()
             && self.extra.is_empty()
     }
 }
@@ -166,8 +170,18 @@ impl MetaStore {
                     }
                 }
             }
-            merge!(notes); merge!(lists); merge!(rank);
+            merge!(notes); merge!(lists); merge!(rank); merge!(board_rank);
             if now.is_empty(){latest.tasks.remove(id);}
+            Ok(())
+        })
+    }
+
+    /// Saves Kanban positions for several tasks in one write. The latest drag wins.
+    pub fn set_board_ranks(&mut self, root: &Path, ranks: &[(String, i64)]) -> Result<(), String> {
+        self.modify(root, |_, latest| {
+            for (id, rank) in ranks {
+                latest.tasks.entry(id.clone()).or_default().board_rank = Some(*rank);
+            }
             Ok(())
         })
     }

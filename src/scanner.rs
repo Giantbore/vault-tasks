@@ -179,6 +179,9 @@ impl App {
 
     pub(super) fn manual_refresh(&mut self) {
         self.outlook.refresh();
+        if self.cfg.apple_mail {
+            self.mail.refresh(false);
+        }
         self.refreshed_at = None;
         self.scanner.caches.clear();
         self.scanner.manual = true;

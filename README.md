@@ -20,6 +20,8 @@ A native macOS task list for local Markdown files, and optional Obsidian vaults.
 - **Completed** lists tasks done today, in the past 7 days or the past 30 days. Uncheck one to reopen it.
 - A view for each vault, plus Quick Find.
 - Optionally group by file instead of by date.
+- **Kanban View** sorts tasks into To do, In progress and Done. Click the range beside Done to choose how many days of completed tasks it shows.
+- **Calendar View** shows All, Starred, a folder or a list as a month or a week, with each task on its due date. Switch views with the buttons beside the title.
 - Light and dark themes, or match macOS.
 - Choice of font and text size, a native menu bar and keyboard shortcuts.
 
@@ -32,6 +34,8 @@ A native macOS task list for local Markdown files, and optional Obsidian vaults.
 - Quickly change due dates from this app, with changes updating in your notes immediately.
 - Edit multiple tasks at once. Cmd-click to add or remove a task from the selection, Shift-click to select a range, Cmd-A to select everything shown, Esc to clear.
 - Right-click anywhere on a task for a menu to rename it, open it in Obsidian, add it to lists, move it or delete it.
+- In the calendar, drag a task to another day to change its due date, or click it for details. Double-click a day, or click its +, to add a task there. **No date** lists tasks without a due date, ready to drag onto a day.
+- In the Kanban view, drag a card to another column or to any place in To do or In progress. Cards you haven't placed follow the list's order, below the ones you have. Done is always newest first.
 - Drag a task up or down to reorder it within its group, such as Today or Next 7 Days. Starred tasks always stay at the top of their group.
 - Move a task to another vault from the right-click menu. Its line moves to `Vault Tasks.md` in that vault, and its notes and lists go with it. This only shows when you use more than one vault.
 - A bell plays when you complete a task and a ding when you star one. You can turn them off in Settings.
@@ -45,7 +49,7 @@ A native macOS task list for local Markdown files, and optional Obsidian vaults.
 ### Notes and Lists
 - **Notes:** click the ≡ button on a task to add notes. Markdown works: bullets, checkboxes, **bold**, _italic_, `code`, headings and links.
 - **Lists:** make your own lists under Lists in the sidebar. Add tasks by dragging them onto a list, from a task's notes panel, by right-clicking a task, or with Move to list.
-- Notes and list membership are saved in `.vault-tasks.json` at each folder’s root. Keep this hidden file alongside your Markdown. The first time a task gets notes, a list or a new position from dragging, the app adds an Obsidian block ID (`^vt-abc123`) to the end of its line so it can find the task again after edits.
+- Notes and list membership are saved in `.vault-tasks.json` at each folder’s root. Keep this hidden file alongside your Markdown. The first time a task gets notes, a list or a new position from dragging (in the list or the Kanban view), the app adds an Obsidian block ID (`^vt-abc123`) to the end of its line so it can find the task again after edits.
 
 ## Requirements
 - A Mac running macOS 11 or later (Apple Silicon or Intel).
@@ -57,9 +61,9 @@ A native macOS task list for local Markdown files, and optional Obsidian vaults.
 For the isolated preview, build locally using the commands below. It has separate settings and can coexist with your regular app.
 
 ```sh
-./bundle.sh --preview --zip
-open "target/bundle.noindex/Vault Tasks Preview.app"
+./bundle.sh --preview --install
 ```
+This quits the preview if it's open, installs it to `~/Applications` and reopens it. Run it again after each change.
 
 ### Build from source
 These steps assume you haven't used Rust before. Run each command in the Terminal app.
@@ -88,7 +92,7 @@ cargo build --release
 ```
 
 #### Put It in Applications
-To get a proper app with an icon that you can open from Launchpad or Spotlight, build the app bundle and install it into `~/Applications`:
+To get a proper app with an icon that you can open from Launchpad or Spotlight, build the app bundle and install it. This quits the app if it's open, updates your existing copy in `/Applications` or `~/Applications` (new installs go to `~/Applications`) and reopens it:
 ```bash
 ./bundle.sh --install
 ```
@@ -97,7 +101,7 @@ Run the same command again after pulling new changes to update it. Other options
 ## First-Time Setup
 
 1. Choose **On My Mac** or **Add a folder**. A folder can be your Obsidian vault, an iCloud Drive folder or any folder on your Mac. Existing configurations keep their selected folders.
-2. In **Settings** (⌘,), you can add a folder, back up, restore or export.
+2. In **Settings** (⌘,), you can add a folder, back up, restore or export, or turn on flagged messages from Apple Mail.
 3. Optional: under **Excluded folders**, add folders to skip, such as templates or recipes.
 4. Under **Quick capture**, pick the vault and note that captured tasks go to. The default is `Vault Tasks.md` in your first vault, the same note tasks added in the app go to. It's created the first time you add a task. You can also change the shortcut there, written like `ctrl+option+space` or `cmd+shift+k`. macOS doesn't need any extra permission for it. If another app already uses the shortcut, the Settings page will let you know.
 5. Optional: Settings shows whether the Tasks and Advanced URI plugins are installed in each vault.
@@ -131,6 +135,7 @@ When the app changes a task it only edits that task's line and keeps everything 
 - Space completes, and T, M and W set today, tomorrow and next week, for the highlighted task or all selected tasks
 - Backspace or Delete asks to delete the highlighted or selected tasks
 - Cmd-A selects all tasks shown, Esc clears the selection
+- In the calendar, Left and Right change the month or week, and T returns to today
 - Ctrl+Option+Space quick capture, from any app
 
 ## Sounds
@@ -147,10 +152,12 @@ cargo test
 cargo clippy
 ```
 - `src/main.rs` the app window, views, selection and settings
+- `src/cal_view.rs` the month and week calendar
 - `src/folders.rs` setup, folder selection and settings recovery
 - `src/backup.rs` snapshots, export and restore
 - `src/storage.rs` file checks, locking and guarded writes
 - `src/apple.m` Apple file coordination, bookmarks, Keychain and HTTPS
+- `src/apple_mail.rs` flagged messages from the Mail app
 - `src/outlook.rs` and `src/outlook/` read-only flagged messages, hidden unless built with `--features outlook`
 - `src/scanner.rs` independent background scans
 - `src/tasks.rs` scans vaults, parses tasks and edits task lines
