@@ -7,7 +7,7 @@ date modified: 2026-11-10T11:09
 
 A native macOS task list for local Markdown files, and optional Obsidian vaults. Start with **On My Mac** and add other folders when you want them. No Checkmarkdown account is needed.
 
-> **0.4.0 development preview.** See the [Mac preview guide](docs/mac-preview.md) for testing, storage, backups and Microsoft setup. Multi-device iCloud editing is experimental. Use disposable files until live sync and sign-in checks pass. The [product roadmap](docs/product-roadmap.md) describes the planned release.
+> **iCloud:** editing the same folder from more than one Mac is experimental. Keep a backup of important notes if you try it.
 
 ![Checkmarkdown](docs/screenshot.png)
 
