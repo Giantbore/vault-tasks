@@ -1,5 +1,5 @@
 # Builds and tests the app on every push and pull request.
-# Release downloads are built locally with ./bundle.sh --universal --zip and attached by hand.
+# Release downloads are built by release.yml.
 name: CI
 
 on:

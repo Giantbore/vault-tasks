@@ -1,23 +1,25 @@
 #!/bin/zsh
 # Builds "Vault Tasks.app".
-# Usage: ./bundle.sh [--install] [--universal] [--zip] [--preview] [--sandbox] [--outlook]
+# Usage: ./bundle.sh [--install] [--universal] [--dmg] [--zip] [--preview] [--sandbox] [--outlook]
 #   (no flags)   build for this Mac into target/bundle.noindex
 #   --preview    build a separate preview with its own app data and bundle ID
 #   --sandbox    add development sandbox entitlements to the preview
 #   --outlook    include the unfinished Outlook flags feature
 #   --install    also quit, update and reopen the installed app (in /Applications or ~/Applications)
 #   --universal  build one app that runs on Apple Silicon and Intel Macs
+#   --dmg        also write target/Vault-Tasks-<version>.dmg, the installer used for releases
 #   --zip        also write target/Vault-Tasks-<version>-macOS.zip for sharing
 # The ".noindex" folder keeps Spotlight from listing build copies as extra apps.
 set -e
 cd "$(dirname "$0")"
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 
-INSTALL=0; UNIVERSAL=0; ZIP=0; PREVIEW=0; SANDBOX=0; OUTLOOK=0
+INSTALL=0; UNIVERSAL=0; DMG=0; ZIP=0; PREVIEW=0; SANDBOX=0; OUTLOOK=0
 for arg in "$@"; do
   case "$arg" in
     --install) INSTALL=1 ;;
     --universal) UNIVERSAL=1 ;;
+    --dmg) DMG=1 ;;
     --zip) ZIP=1 ;;
     --preview) PREVIEW=1 ;;
     --sandbox) SANDBOX=1; PREVIEW=1 ;;
@@ -95,6 +97,27 @@ mkdir -p target/bundle.noindex
 rm -rf "$OUT_APP"
 ditto "$APP" "$OUT_APP"
 echo "Built $OUT_APP ($VERSION)"
+
+if [[ $DMG == 1 ]]; then
+  OUT="target/${NAME// /-}-$VERSION.dmg"
+  # The window shows the app next to a shortcut to Applications, ready to drag across.
+  DMG_ROOT="$STAGE/dmg"
+  mkdir -p "$DMG_ROOT"
+  ditto "$APP" "$DMG_ROOT/$NAME.app"
+  ln -s /Applications "$DMG_ROOT/Applications"
+  # hdiutil sometimes reports "Resource busy" on build servers, so try a few times.
+  for attempt in 1 2 3; do
+    if hdiutil create -volname "$NAME" -srcfolder "$DMG_ROOT" -fs HFS+ -format UDZO -ov "$OUT"; then
+      break
+    elif [[ $attempt == 3 ]]; then
+      echo "Couldn't create $OUT"
+      exit 1
+    fi
+    sleep 5
+  done
+  hdiutil verify -quiet "$OUT"
+  echo "Created $OUT"
+fi
 
 if [[ $ZIP == 1 ]]; then
   OUT="target/${NAME// /-}-$VERSION-macOS.zip"
