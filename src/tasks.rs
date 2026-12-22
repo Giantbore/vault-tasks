@@ -1,6 +1,7 @@
 use crate::storage;
 use chrono::{Local, NaiveDate};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -14,7 +15,7 @@ static DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
 static BLOCK_ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s\^([A-Za-z0-9-]+)\s*$").unwrap());
 static RECUR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"🔁️?\s*([^📅⏳🛫➕✅❌🔺⏫🔼🔽⏬]*)").unwrap());
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Priority {
     Highest = 0,
     High = 1,
@@ -37,7 +38,7 @@ impl Priority {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Task {
     pub vault: String,
     pub vault_root: PathBuf,
@@ -166,7 +167,7 @@ pub fn scan_vault(root: &Path, excluded: &[String]) -> Vec<Task> {
     scan(root, excluded, |_| {}, &mut Vec::new(), &mut FileCache::default()).unwrap()
 }
 
-// Keep parsed lines in memory only. File replacement and sync tools can preserve mtime.
+// Stamps are kept in memory only, so the first scan after opening reads every note. File replacement and sync tools can preserve mtime.
 #[derive(PartialEq)]
 struct Stamp(u64, u64, i64, i64, std::time::SystemTime);
 

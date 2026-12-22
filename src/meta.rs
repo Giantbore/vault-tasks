@@ -47,7 +47,7 @@ struct VaultMeta {
     extra: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Default)]
+#[derive(Serialize, Deserialize, Default)]
 pub struct MetaStore {
     vaults: HashMap<PathBuf, VaultMeta>,
 }

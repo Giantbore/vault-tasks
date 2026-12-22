@@ -125,6 +125,8 @@ These Tasks plugin markers are understood:
 
 `[ ]` is open, `[/]` is in progress and `[x]` is done. Other statuses, tasks in code blocks and hidden folders such as `.obsidian` are skipped.
 
+The app opens with the tasks it found last time, then checks every note for changes. A small ring on each folder's icon shows progress while it does. The last results are kept in the app's settings folder on your Mac, never in your notes, and are removed with the folder.
+
 When the app changes a task it only edits that task's line and keeps everything else on it. It re-reads the note right before writing, and if the line changed since the last scan it stops and asks you to refresh, so it won't overwrite an edit you made in Obsidian.
 
 ## Keyboard Shortcuts

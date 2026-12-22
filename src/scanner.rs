@@ -1,8 +1,49 @@
 use super::*;
+use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
+
+/// What a folder's last scan found, kept so the app opens with tasks showing. Only for
+/// display: the first scan still reads every note, and edits always reread theirs.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    root: PathBuf,
+    /// How many notes were read, to show progress next time.
+    notes: usize,
+    tasks: Vec<Task>,
+    meta: MetaStore,
+}
+
+pub fn saved_dir() -> PathBuf {
+    // Tests run at once in one folder, so each gets its own.
+    let name = if cfg!(test) { format!("Last scan {:?}", std::thread::current().id()) } else { "Last scan".into() };
+    Config::home().join(name)
+}
+
+fn saved_file(root: &Path) -> PathBuf {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    root.hash(&mut h);
+    saved_dir().join(format!("{:016x}.json", h.finish()))
+}
+
+impl Saved {
+    fn load(root: &Path) -> Option<Self> {
+        let saved: Self = serde_json::from_slice(&storage::read(&saved_file(root)).ok()??).ok()?;
+        (saved.root == root).then_some(saved)
+    }
+
+    /// Writes only when something changed. Losing this file costs nothing but a slower start.
+    fn save(&self, path: &Path) -> Result<(), String> {
+        let dir = path.parent().ok_or("Invalid path")?;
+        storage::private_dir(dir)?;
+        let data = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        storage::commit(dir, path, storage::read(path)?.as_deref(), Some(&data))
+    }
+}
 
 struct Snapshot {
     cache: tasks::FileCache,
+    notes: usize,
     tasks: Vec<Task>,
     meta: MetaStore,
     errors: Vec<(PathBuf, String)>,
@@ -24,6 +65,8 @@ pub struct Scanner {
     /// Notes iCloud hasn't downloaded. The rest of the vault still works without them.
     waiting: HashMap<PathBuf, Vec<PathBuf>>,
     plugins: HashMap<PathBuf, [PluginState; 2]>,
+    /// Notes read by each folder's last scan.
+    notes: HashMap<PathBuf, usize>,
     manual: bool,
 }
 
@@ -41,6 +84,7 @@ impl Scanner {
                 dirty: false,
             },
         );
+        let saved = saved_file(&root);
         let result = std::thread::Builder::new()
             .name("vault scan".into())
             .spawn(move || {
@@ -57,14 +101,23 @@ impl Scanner {
                         &mut errors,
                         &mut cache,
                     )?;
-                    progress.lock().unwrap().1 = root.join(meta::META_FILE);
+                    let notes = {
+                        let mut state = progress.lock().unwrap();
+                        state.1 = root.join(meta::META_FILE);
+                        state.0
+                    };
                     let meta = MetaStore::read(&root)?;
                     progress.lock().unwrap().1 = root.join(".obsidian");
                     let plugins = [TASKS_PLUGIN, ADV_URI_PLUGIN].map(|id| plugin_state(&root, id));
+                    let last = Saved { root: root.clone(), notes, tasks, meta };
+                    if let Err(e) = last.save(&saved) {
+                        eprintln!("Could not save the last scan: {e}");
+                    }
                     Ok(Snapshot {
                         cache,
-                        tasks,
-                        meta,
+                        notes,
+                        tasks: last.tasks,
+                        meta: last.meta,
                         errors,
                         plugins,
                     })
@@ -85,6 +138,29 @@ impl Scanner {
         }
     }
 
+    /// Whether tasks may still turn up: some folder hasn't finished its first scan.
+    pub fn loading(&self) -> bool {
+        self.jobs.keys().any(|r| !self.plugins.contains_key(r))
+    }
+
+    /// How far along a scan worth showing is, from 0 to 1 when that's known, with a tooltip.
+    /// Routine background checks stay out of sight unless one gets stuck.
+    pub fn progress(&self, root: &PathBuf) -> Option<(Option<f32>, String)> {
+        let job = self.jobs.get(root)?;
+        let seconds = job.started.elapsed().as_secs();
+        if !self.manual && self.plugins.contains_key(root) && seconds < 10 {
+            return None;
+        }
+        let (count, path) = job.progress.lock().unwrap().clone();
+        let total = self.notes.get(root).copied().filter(|n| *n > 0);
+        let of = total.map_or(String::new(), |n| format!(" of {}", n.max(count)));
+        let mut tip = format!("Checking notes: {count}{of}");
+        if seconds >= 10 {
+            tip += &format!("\nWaiting for {}", path.strip_prefix(root).unwrap_or(&path).display());
+        }
+        Some((total.map(|n| (count as f32 / n as f32).min(1.0)), tip))
+    }
+
     pub fn incomplete(&self, roots: &[PathBuf]) -> bool {
         roots.iter().any(|root| !self.ready(root))
     }
@@ -101,6 +177,25 @@ impl Scanner {
 }
 
 impl App {
+    /// Shows what each folder held when it was last scanned, until its first scan finishes.
+    pub(super) fn load_last_scan(&mut self) {
+        let files: HashSet<_> = self.cfg.vaults.iter().map(|r| saved_file(r)).collect();
+        // Left by folders that have since been removed.
+        for old in std::fs::read_dir(saved_dir()).into_iter().flatten().flatten().map(|e| e.path()) {
+            if !files.contains(&old) {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+        for root in &self.cfg.vaults {
+            if let Some(saved) = Saved::load(root) {
+                self.scanner.notes.insert(root.clone(), saved.notes);
+                self.tasks.extend(saved.tasks);
+                self.meta.merge(saved.meta);
+            }
+        }
+        self.finish_scan();
+    }
+
     pub(super) fn rescan(&mut self) {
         self.schedule_scans(true);
     }
@@ -113,6 +208,13 @@ impl App {
         self.scanner.plugins.retain(|r, _| roots.contains(r));
         self.scanner.warnings.retain(|r, _| roots.contains(r));
         self.scanner.waiting.retain(|r, _| roots.contains(r));
+        self.scanner.notes.retain(|r, _| {
+            let keep = roots.contains(r);
+            if !keep {
+                let _ = std::fs::remove_file(saved_file(r));
+            }
+            keep
+        });
         for root in roots {
             self.scanner.schedule(root, &self.cfg.excluded, invalidate);
         }
@@ -146,6 +248,7 @@ impl App {
                 }
                 Ok(snapshot) => {
                     self.scanner.caches.insert(root.clone(), snapshot.cache);
+                    self.scanner.notes.insert(root.clone(), snapshot.notes);
                     let failed: HashSet<_> = snapshot.errors.iter().map(|(p, _)| p).collect();
                     self.tasks
                         .retain(|t| t.vault_root != root || failed.contains(&t.file));
@@ -196,25 +299,7 @@ impl App {
 
     pub(super) fn scan_status(&mut self, ui: &mut egui::Ui) {
         for root in &self.cfg.vaults {
-            if let Some(job) = self.scanner.jobs.get(root) {
-                let seconds = job.started.elapsed().as_secs();
-                if self.scanner.manual || self.tasks.is_empty() || seconds >= 2 {
-                    let (count, path) = job.progress.lock().unwrap().clone();
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        let status = if seconds >= 10 {
-                            "Still waiting for files in"
-                        } else {
-                            "Scanning"
-                        };
-                        ui.label(format!(
-                            "{status} {} · {count} files · {seconds}s",
-                            vault_name(root)
-                        ))
-                        .on_hover_text(path.display().to_string());
-                    });
-                }
-            } else if let Some(e) = self.scanner.warnings.get(root) {
+            if let Some(e) = self.scanner.warnings.get(root) {
                 let retry = ui
                     .horizontal_wrapped(|ui| {
                         ui.colored_label(
@@ -224,7 +309,7 @@ impl App {
                         ui.button("Retry").clicked()
                     })
                     .inner;
-                if retry {
+                if retry && !self.scanner.jobs.contains_key(root) {
                     self.scanner.start(root.clone(), self.cfg.excluded.clone());
                 }
             }

@@ -472,6 +472,7 @@ impl App {
         };
         app.draft.due = app.cfg.default_due_date(Local::now().date_naive());
         app.recall_vault();
+        app.load_last_scan();
         app.rescan();
         app
     }
@@ -1263,7 +1264,13 @@ impl App {
                 let name = self.cfg.label(&v);
                 let count = self.tasks_for(&View::Vault(v.clone()), today).len();
                 let sel = self.view == View::Vault(v.clone());
-                if side_item(ui, Glyph::Text("◈", subtle()), &name, count, 0, sel).clicked() {
+                let scan = self.scanner.progress(&v);
+                let icon = scan.as_ref().map_or(Glyph::Text("◈", subtle()), |(part, _)| Glyph::Progress(*part));
+                let mut resp = side_item(ui, icon, &name, count, 0, sel);
+                if let Some((_, tip)) = scan {
+                    resp = resp.on_hover_text(tip);
+                }
+                if resp.clicked() {
                     self.view = View::Vault(v);
                 }
             }
@@ -1282,7 +1289,12 @@ impl App {
                     self.view = View::Settings;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if refresh_button(ui, self.refreshed_at, self.tasks.len()).clicked() {
+                    // With one folder there's no folder icon to show progress on.
+                    let scan = match self.cfg.vaults.as_slice() {
+                        [root] => self.scanner.progress(root),
+                        _ => None,
+                    };
+                    if refresh_button(ui, self.refreshed_at, self.tasks.len(), scan).clicked() {
                         self.manual_refresh();
                     }
                 });
@@ -1594,6 +1606,10 @@ impl App {
 
         let has_flags = view == View::All && self.outlook.count(&self.search) + self.mail.count(&self.search) > 0;
         if !has_flags && visible.is_empty() && self.scanner.incomplete(&self.cfg.vaults) {
+            if self.scanner.loading() {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new("Loading your tasks…").color(subtle())));
+            }
             return None;
         }
         if !has_flags && visible.is_empty() {
@@ -1721,6 +1737,10 @@ impl App {
         // Stable, so each day keeps its order with mail last.
         visible.sort_by_key(|t| std::cmp::Reverse(t.done));
         if visible.is_empty() && self.scanner.incomplete(&self.cfg.vaults) {
+            if self.scanner.loading() {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new("Loading your tasks…").color(subtle())));
+            }
             return None;
         }
         if visible.is_empty() {
@@ -2008,6 +2028,8 @@ enum Glyph<'a> {
     Partial,
     /// Bulleted list icon (custom lists).
     List,
+    /// A ring that fills as a scan goes, or turns when its length isn't known.
+    Progress(Option<f32>),
 }
 
 static LOGO_DARK: std::sync::OnceLock<egui::TextureId> = std::sync::OnceLock::new();
@@ -2074,6 +2096,19 @@ fn paint_glyph(p: &egui::Painter, c: egui::Pos2, size: f32, g: Glyph) {
             p.circle_filled(c, r, amber());
             p.circle_filled(c, r * 0.3, Color32::WHITE);
         }
+        Glyph::Progress(part) => {
+            use std::f32::consts::TAU;
+            let r = size * 0.4;
+            p.circle_stroke(c, r, Stroke::new(2.2, faint().gamma_multiply(0.5)));
+            // From the top, clockwise. A quarter turns while the length isn't known.
+            let (from, sweep) = match part {
+                Some(part) => (-TAU / 4.0, TAU * part.clamp(0.04, 1.0)),
+                None => (p.ctx().input(|i| i.time as f32 % 1.2) / 1.2 * TAU, TAU / 4.0),
+            };
+            let pts = (0..=32).map(|i| c + egui::Vec2::angled(from + sweep * i as f32 / 32.0) * r).collect();
+            p.add(egui::Shape::line(pts, Stroke::new(2.2, blue())));
+            p.ctx().request_repaint_after(Duration::from_millis(33));
+        }
         Glyph::List => {
             let s = size / 16.0;
             let color = blue();
@@ -2098,7 +2133,12 @@ const REFRESH_DONE: f32 = 2.0;
 
 /// Painted refresh icon (a circular arrow), so it centers exactly in the footer row.
 /// After a manual refresh it spins briefly, then shows a green check and "Updated".
-fn refresh_button(ui: &mut egui::Ui, refreshed_at: Option<Instant>, task_count: usize) -> egui::Response {
+fn refresh_button(
+    ui: &mut egui::Ui,
+    refreshed_at: Option<Instant>,
+    task_count: usize,
+    scan: Option<(Option<f32>, String)>,
+) -> egui::Response {
     let since = refreshed_at.map(|t| t.elapsed().as_secs_f32());
     let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
     let p = ui.painter();
@@ -2106,6 +2146,10 @@ fn refresh_button(ui: &mut egui::Ui, refreshed_at: Option<Instant>, task_count: 
         p.rect_filled(rect, CornerRadius::same(6), hover());
     }
     let c = rect.center();
+    if let Some((part, tip)) = scan {
+        paint_glyph(p, c, 15.0, Glyph::Progress(part));
+        return resp.on_hover_text(tip);
+    }
     match since {
         Some(s) if (REFRESH_SPIN..REFRESH_SPIN + REFRESH_DONE).contains(&s) => {
             paint_glyph(p, c, 15.0, Glyph::Done);

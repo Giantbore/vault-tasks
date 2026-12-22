@@ -79,6 +79,36 @@ fn undownloaded_note(ctx: &egui::Context, app: &mut App) {
     app.rescan();
     settle(ctx, app);
 }
+/// Reopening shows the last scan's tasks and lists at once, and a fresh scan replaces them.
+fn opens_with_last_scan(ctx: &egui::Context, app: &App) {
+    let names = |app: &App| {
+        let mut v: Vec<_> = app.tasks.iter().map(|t| t.raw_line.clone()).collect();
+        v.sort();
+        v
+    };
+    let mut again = App::new(ctx);
+    assert_eq!((names(&again), again.meta.list_names()), (names(app), app.meta.list_names()));
+    assert!(!again.tasks.is_empty() && again.scanner.loading());
+    let root = again.cfg.vaults[0].clone();
+    assert!(again.scanner.progress(&root).is_some_and(|(part, _)| part.is_some()));
+    // Changed while the app was closed.
+    let note = root.join("Changed.md");
+    std::fs::write(&note, "- [ ] Added elsewhere").unwrap();
+    again.rescan();
+    settle(ctx, &mut again);
+    assert_eq!(again.tasks.len(), app.tasks.len() + 1);
+    assert!(again.scanner.progress(&root).is_none());
+    std::fs::remove_file(note).unwrap();
+    again.rescan();
+    settle(ctx, &mut again);
+    assert_eq!(names(&again), names(app));
+    // Removing the folder removes what was saved about it.
+    let saved = || std::fs::read_dir(scanner::saved_dir()).unwrap().count();
+    assert_eq!(saved(), 1);
+    again.cfg.vaults.clear();
+    again.rescan();
+    assert_eq!(saved(), 0);
+}
 /// A flagged message on the board: placed, moved to In progress, finished, undone, and in Completed.
 fn mail_tasks(ctx: &egui::Context, app: &mut App) {
     let today = Local::now().date_naive();
@@ -319,6 +349,7 @@ fn first_launch_add_task_settings_and_relaunch() {
             find(&flagged, "Pat Lee");
             mail_tasks(&ctx, &mut reopened);
             undownloaded_note(&ctx, &mut reopened);
+            opens_with_last_scan(&ctx, &reopened);
             reopened.view = View::All;
             if !outlook::ENABLED {
                 return;
