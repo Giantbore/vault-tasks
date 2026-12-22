@@ -13,6 +13,8 @@ unsafe extern "C" {
     fn vt_icloud(path: *const c_char) -> bool;
     fn vt_commit(path: *const c_char, old: *const u8, n: usize, next: *const u8, m: usize) -> i32;
 }
+/// How the error for a file iCloud hasn't put on this Mac yet begins.
+pub const WAITING: &str = "Waiting for download";
 fn name(p: &Path) -> Result<CString, String> {
     CString::new(p.as_os_str().as_bytes()).map_err(|_| "Invalid file name".into())
 }
@@ -20,7 +22,7 @@ fn status(code: i32, p: &Path) -> Result<(), String> {
     let msg = match code {
         0 => return Ok(()),
         1 => "Waiting for download. Try again when the file is available",
-        2 => "Review changes in iCloud Drive before editing this file",
+        2 => "iCloud has two versions of this note, so it can't be changed here yet. Open it in TextEdit to choose which to keep, then try again",
         3 => "File changed during this edit. Refresh and try again",
         _ => "Could not save safely. Check folder access and available space",
     };
@@ -29,8 +31,16 @@ fn status(code: i32, p: &Path) -> Result<(), String> {
 pub fn cloud(p: &Path) -> bool {
     name(p).is_ok_and(|s| unsafe { vt_icloud(s.as_ptr()) })
 }
+/// Whether a file is safe to edit: on this Mac, with no other version waiting in iCloud.
 pub fn available(p: &Path) -> Result<(), String> {
     status(unsafe { vt_status(name(p)?.as_ptr()) }, p)
+}
+/// Whether a file can be read. A second iCloud version only holds back edits.
+pub fn readable(p: &Path) -> Result<(), String> {
+    readable_status(unsafe { vt_status(name(p)?.as_ptr()) }, p)
+}
+fn readable_status(code: i32, p: &Path) -> Result<(), String> {
+    if code == 2 { Ok(()) } else { status(code, p) }
 }
 /// Covers the user's Trash, iCloud Drive's Trash and the one on external drives.
 pub fn trashed(p: &Path) -> bool {
@@ -92,7 +102,7 @@ pub fn check(root: &Path, path: &Path) -> Result<(), String> {
 }
 pub fn read(p: &Path) -> Result<Option<Vec<u8>>, String> {
     if p.is_file() && cloud(p) {
-        available(p)?;
+        readable(p)?;
         let mut out = std::ptr::null_mut();
         let mut len = 0usize;
         let result = unsafe { vt_cloud_read(name(p)?.as_ptr(), &mut out, &mut len) };
@@ -201,6 +211,16 @@ pub fn create(path: &Path, data: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::tasks;
+    #[test]
+    fn a_second_icloud_version_blocks_edits_but_not_reading() {
+        let p = Path::new("/v/a.md");
+        assert!(status(2, p).is_err());
+        assert!(readable_status(2, p).is_ok());
+        for code in [1, 3, 4] {
+            assert!(readable_status(code, p).is_err());
+        }
+    }
+
     #[test]
     fn missing_folder_is_not_recreated() {
         let root = std::env::temp_dir().join(tasks::new_block_id());

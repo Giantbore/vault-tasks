@@ -65,6 +65,20 @@ fn done_days(ctx: &egui::Context, app: &mut App) {
     assert_eq!(app.board_columns(today)[2].len(), 0, "a bad saved value means today only");
     app.tasks.retain(|t| !t.file.ends_with("old.md"));
 }
+/// A note iCloud hasn't downloaded is mentioned, and the folder still counts as loaded.
+fn undownloaded_note(ctx: &egui::Context, app: &mut App) {
+    let root = app.cfg.vaults[0].clone();
+    let stand_in = root.join(".Later.md.icloud");
+    std::fs::write(&stand_in, "").unwrap();
+    let before = app.tasks.len();
+    app.rescan();
+    settle(ctx, app);
+    find(&frame(ctx, app, vec![]), "iCloud hasn't downloaded 1 note yet.");
+    assert!(app.scanner.ready(&root) && app.tasks.len() == before);
+    std::fs::remove_file(stand_in).unwrap();
+    app.rescan();
+    settle(ctx, app);
+}
 /// A flagged message on the board: placed, moved to In progress, finished, undone, and in Completed.
 fn mail_tasks(ctx: &egui::Context, app: &mut App) {
     let today = Local::now().date_naive();
@@ -304,6 +318,7 @@ fn first_launch_add_task_settings_and_relaunch() {
             find(&flagged, "Open in Mail");
             find(&flagged, "Pat Lee");
             mail_tasks(&ctx, &mut reopened);
+            undownloaded_note(&ctx, &mut reopened);
             reopened.view = View::All;
             if !outlook::ENABLED {
                 return;

@@ -197,13 +197,17 @@ pub fn scan(root: &Path, excluded: &[String], mut progress: impl FnMut(&Path),
         .unwrap_or_default();
     let mut out = Vec::new();
     let is_cloud = storage::cloud(root);
-    let mut pending_download = false;
+    let mut waiting = Vec::new();
     let walker = WalkDir::new(root).into_iter().filter_entry(|e| {
         // Skip hidden folders like .obsidian and .trash
         if e.depth() == 0 {
             return true;
         }
-        if e.file_name().to_string_lossy().ends_with(".md.icloud") { pending_download = true; }
+        // A stand-in named ".Note.md.icloud" means Note.md isn't on this Mac yet.
+        if let Some(note) = e.file_name().to_str().and_then(|n| n.strip_prefix('.')?.strip_suffix(".icloud"))
+            && note.ends_with(".md") {
+            waiting.push(e.path().with_file_name(note));
+        }
         if e.file_name().to_string_lossy().starts_with('.') {
             return false;
         }
@@ -218,7 +222,11 @@ pub fn scan(root: &Path, excluded: &[String], mut progress: impl FnMut(&Path),
             continue;
         }
         progress(p);
-        if is_cloud { storage::available(p)?; }
+        // One note that isn't here yet must not hide the rest of the vault.
+        if is_cloud && let Err(e) = storage::readable(p) {
+            errors.push((p.to_owned(), e));
+            continue;
+        }
         let current = stamp(p);
         if let Some((old, parsed)) = previous.remove(p)
             && current.as_ref() == Some(&old) {
@@ -252,7 +260,7 @@ pub fn scan(root: &Path, excluded: &[String], mut progress: impl FnMut(&Path),
             cache.0.insert(p.to_owned(), (current, out[start..].to_vec()));
         }
     }
-    if pending_download { return Err("Waiting for download. Make the folder available in Finder and refresh.".into()); }
+    errors.extend(waiting.into_iter().map(|p| (p, storage::WAITING.to_string())));
     Ok(out)
 }
 

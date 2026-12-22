@@ -59,7 +59,7 @@ impl MetaStore {
             return Err("Cannot use a linked metadata file.".into());
         }
         if path.is_file() {
-            storage::available(&path)?;
+            storage::readable(&path)?;
         }
         if root.join("..vault-tasks.json.icloud").exists() {
             return Err("Waiting for download of task notes.".into());

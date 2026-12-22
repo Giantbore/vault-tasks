@@ -7,17 +7,18 @@ static NSURL *fileURL(const char *path) {
     return [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
 }
 
+// 1: not on this Mac yet, and now downloading. 2: here, but iCloud also keeps another
+// version from a sync conflict. The current one can be read; edits wait for a choice.
 static int availability(NSURL *url) {
     NSNumber *conflict = nil;
     NSString *status = nil;
-    [url getResourceValue:&conflict forKey:NSURLUbiquitousItemHasUnresolvedConflictsKey error:nil];
-    if (conflict.boolValue) return 2;
     [url getResourceValue:&status forKey:NSURLUbiquitousItemDownloadingStatusKey error:nil];
     if ([status isEqual:NSURLUbiquitousItemDownloadingStatusNotDownloaded]) {
         [NSFileManager.defaultManager startDownloadingUbiquitousItemAtURL:url error:nil];
         return 1;
     }
-    return 0;
+    [url getResourceValue:&conflict forKey:NSURLUbiquitousItemHasUnresolvedConflictsKey error:nil];
+    return conflict.boolValue ? 2 : 0;
 }
 
 int vt_status(const char *path) {
@@ -212,7 +213,7 @@ int vt_cloud_read(const char *path, void **out, size_t *length) {
         [coordinator coordinateReadingItemAtURL:original options:0 error:nil byAccessor:^(NSURL *url) {
             if (![url.path isEqual:original.path]) return;
             int status = availability(url);
-            if (status) { result = status; return; }
+            if (status == 1) { result = status; return; }
             NSData *bytes = [NSData dataWithContentsOfURL:url options:0 error:nil];
             if (!bytes) return;
             *length = bytes.length;

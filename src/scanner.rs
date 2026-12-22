@@ -21,6 +21,8 @@ pub struct Scanner {
     caches: HashMap<PathBuf, tasks::FileCache>,
     jobs: HashMap<PathBuf, Job>,
     warnings: HashMap<PathBuf, String>,
+    /// Notes iCloud hasn't downloaded. The rest of the vault still works without them.
+    waiting: HashMap<PathBuf, Vec<PathBuf>>,
     plugins: HashMap<PathBuf, [PluginState; 2]>,
     manual: bool,
 }
@@ -110,6 +112,7 @@ impl App {
         self.scanner.caches.retain(|r, _| roots.contains(r));
         self.scanner.plugins.retain(|r, _| roots.contains(r));
         self.scanner.warnings.retain(|r, _| roots.contains(r));
+        self.scanner.waiting.retain(|r, _| roots.contains(r));
         for root in roots {
             self.scanner.schedule(root, &self.cfg.excluded, invalidate);
         }
@@ -149,15 +152,18 @@ impl App {
                     self.tasks.extend(snapshot.tasks);
                     self.meta.merge(snapshot.meta);
                     self.scanner.plugins.insert(root.clone(), snapshot.plugins);
-                    if let Some((path, e)) = snapshot.errors.first() {
-                        self.scanner.warnings.insert(
-                            root,
-                            format!(
-                                "{} unreadable file(s), including {}: {e}",
-                                failed.len(),
-                                path.display()
-                            ),
-                        );
+                    let (waiting, unreadable): (Vec<_>, Vec<_>) =
+                        snapshot.errors.iter().partition(|(_, e)| e.starts_with(storage::WAITING));
+                    self.scanner.waiting.insert(root.clone(), waiting.into_iter().map(|(p, _)| p.clone()).collect());
+                    if let Some((path, e)) = unreadable.first() {
+                        let warning = format!(
+                                "{} unreadable file(s), including {}: {}",
+                                unreadable.len(),
+                                path.strip_prefix(&root).unwrap_or(path).display(),
+                                // Storage errors end with the full path, already named here.
+                                e.trim_end_matches(&format!(" · {}", path.display()))
+                            );
+                        self.scanner.warnings.insert(root, warning);
                     } else {
                         self.scanner.warnings.remove(&root);
                     }
@@ -221,6 +227,17 @@ impl App {
                 if retry {
                     self.scanner.start(root.clone(), self.cfg.excluded.clone());
                 }
+            }
+            if let Some(notes) = self.scanner.waiting.get(root).filter(|n| !n.is_empty()) {
+                let what = if notes.len() == 1 { "1 note".to_string() } else { format!("{} notes", notes.len()) };
+                let names: Vec<_> =
+                    notes.iter().take(10).map(|p| p.strip_prefix(root).unwrap_or(p).display().to_string()).collect();
+                ui.label(
+                    RichText::new(format!("{}: iCloud hasn't downloaded {what} yet.", vault_name(root)))
+                        .size(12.)
+                        .color(subtle()),
+                )
+                .on_hover_text(names.join("\n"));
             }
         }
     }
@@ -326,6 +343,20 @@ mod tests {
         assert_eq!(errors[0].0, bad);
         assert!(tasks::add_task(&vault.0, "Don't overwrite", None, None, None).is_err());
         assert_eq!(fs::read(bad).unwrap(), [255]);
+    }
+
+    #[test]
+    fn a_note_still_downloading_does_not_hide_the_others() {
+        let vault = Vault::new();
+        fs::write(vault.0.join("good.md"), "- [ ] Keep").unwrap();
+        fs::write(vault.0.join(".Later.md.icloud"), "").unwrap();
+        fs::write(vault.0.join(".photo.png.icloud"), "").unwrap();
+        let mut errors = vec![];
+        let tasks = tasks::scan(&vault.0, &[], |_| {}, &mut errors, &mut tasks::FileCache::default()).unwrap();
+        assert_eq!(tasks.len(), 1);
+        let waiting: Vec<_> = errors.iter().map(|(p, _)| p.clone()).collect();
+        assert_eq!(waiting, [vault.0.join("Later.md")]);
+        assert!(errors[0].1.starts_with(storage::WAITING));
     }
 
     #[test]
